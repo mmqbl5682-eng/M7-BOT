@@ -825,4 +825,212 @@ client.on("interactionCreate", async interaction => {
 
         if (!state) {
 
-          cons
+const connection = joinVoiceChannel({
+  channelId: voiceChannel.id,
+  guildId: guildId,
+  adapterCreator: interaction.guild.voiceAdapterCreator,
+  selfDeaf: true
+});
+
+const player = createAudioPlayer();
+
+connection.subscribe(player);
+
+state = {
+  connection,
+  player,
+  songs: [],
+  volume: 0.5,
+  resource: null,
+  textChannel: interaction.channel
+};
+
+musicQueues.set(guildId, state);
+
+connection.on(VoiceConnectionStatus.Disconnected, async () => {
+  try {
+    await Promise.race([
+      entersState(connection, VoiceConnectionStatus.Signalling, 5000),
+      entersState(connection, VoiceConnectionStatus.Connecting, 5000)
+    ]);
+  } catch {
+    connection.destroy();
+    musicQueues.delete(guildId);
+  }
+});
+
+player.on(AudioPlayerStatus.Idle, () => {
+  if (musicQueues.get(guildId) !== state) return;
+
+  if (state.songs.length) {
+    state.songs.shift();
+  }
+
+  state.resource = null;
+
+  playNext(guildId).catch(console.error);
+});
+
+player.on("error", error => {
+  console.error("Player error:", error);
+});
+
+try {
+  await entersState(
+    connection,
+    VoiceConnectionStatus.Ready,
+    20000
+  );
+} catch {
+  connection.destroy();
+  musicQueues.delete(guildId);
+
+  return interaction.editReply(
+    "❌ تعذر الاتصال بروم الفويس."
+  );
+}
+
+}
+
+state.textChannel = interaction.channel;
+state.songs.push(song);
+
+if (
+  state.player.state.status !== AudioPlayerStatus.Playing &&
+  state.player.state.status !== AudioPlayerStatus.Buffering
+) {
+  playNext(guildId).catch(console.error);
+}
+
+return interaction.editReply(
+  `✅ تمت إضافة **${song.title}** إلى قائمة التشغيل.`
+);
+}
+
+// PAUSE
+if (name === "pause") {
+  if (!state) {
+    return interaction.reply("❌ لا توجد أغنية تعمل.");
+  }
+
+  state.player.pause();
+  return interaction.reply("⏸️ تم إيقاف الأغنية مؤقتاً.");
+}
+
+// RESUME
+if (name === "resume") {
+  if (!state) {
+    return interaction.reply("❌ لا توجد أغنية.");
+  }
+
+  state.player.unpause();
+  return interaction.reply("▶️ تم استئناف التشغيل.");
+}
+
+// SKIP
+if (name === "skip") {
+  if (!state || !state.songs.length) {
+    return interaction.reply("❌ قائمة التشغيل فارغة.");
+  }
+
+  state.player.stop(true);
+  return interaction.reply("⏭️ تم تخطي الأغنية.");
+}
+
+// STOP
+if (name === "stop") {
+  if (!state) {
+    return interaction.reply("❌ لا توجد أغنية تعمل.");
+  }
+
+  state.songs = [];
+  state.player.stop(true);
+
+  return interaction.reply("⏹️ تم إيقاف الموسيقى.");
+}
+
+// QUEUE
+if (name === "queue") {
+  if (!state || !state.songs.length) {
+    return interaction.reply("📭 قائمة التشغيل فارغة.");
+  }
+
+  const list = state.songs
+    .map((song, index) => `${index + 1}. ${song.title}`)
+    .join("\n");
+
+  return interaction.reply(
+    `🎶 **قائمة التشغيل:**\n${list}`
+  );
+}
+
+// VOLUME
+if (name === "volume") {
+  if (!state) {
+    return interaction.reply("❌ لا توجد أغنية تعمل.");
+  }
+
+  const amount = interaction.options.getInteger("amount");
+
+  state.volume = amount / 100;
+
+  if (state.resource?.volume) {
+    state.resource.volume.setVolume(state.volume);
+  }
+
+  return interaction.reply(
+    `🔊 تم ضبط الصوت على ${amount}%.`
+  );
+}
+
+// LEAVE
+if (name === "leave") {
+  if (!state) {
+    return interaction.reply("❌ البوت ليس في روم فويس.");
+  }
+
+  musicQueues.delete(guildId);
+  state.songs = [];
+  state.player.stop(true);
+  state.connection.destroy();
+
+  return interaction.reply("👋 تم إخراج البوت من روم الفويس.");
+}
+
+}
+
+} catch (error) {
+  console.error("Interaction error:", error);
+
+  const message = {
+    content: "❌ حدث خطأ أثناء تنفيذ الأمر.",
+    ephemeral: true
+  };
+
+  if (interaction.deferred || interaction.replied) {
+    await interaction.followUp(message).catch(() => {});
+  } else {
+    await interaction.reply(message).catch(() => {});
+  }
+}
+});
+
+// ================= REGISTER COMMANDS =================
+
+(async () => {
+  try {
+    console.log("Registering M7 commands...");
+
+    await rest.put(
+      Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID),
+      { body: commands }
+    );
+
+    console.log("Commands registered successfully.");
+
+    await client.login(TOKEN);
+
+  } catch (error) {
+    console.error("Startup error:", error);
+  }
+})();
