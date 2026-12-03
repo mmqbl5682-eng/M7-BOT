@@ -1,3 +1,4 @@
+
 const {
   Client,
   GatewayIntentBits,
@@ -23,6 +24,8 @@ const {
 
 const play = require("play-dl");
 
+// ================= CONFIG =================
+
 const TOKEN =
   process.env.DISCORD_TOKEN ||
   process.env.DISCORD_BOT_TOKEN ||
@@ -31,12 +34,15 @@ const TOKEN =
 
 const CLIENT_ID = process.env.CLIENT_ID;
 const GUILD_ID = "1545516834504048744";
+const STAFF_ROLE_ID = process.env.STAFF_ROLE_ID || null;
 
 if (!TOKEN || !CLIENT_ID) {
   throw new Error("Missing bot credentials");
 }
 
 const P = PermissionFlagsBits;
+
+// ================= CLIENT =================
 
 const client = new Client({
   intents: [
@@ -51,6 +57,8 @@ const musicQueues = new Map();
 const giveaways = new Map();
 const endedGiveaways = new Map();
 
+// ================= COMMANDS =================
+
 const commands = [
   new SlashCommandBuilder()
     .setName("ping")
@@ -58,7 +66,7 @@ const commands = [
 
   new SlashCommandBuilder()
     .setName("help")
-    .setDescription("عرض أوامر M7"),
+    .setDescription("عرض أوامر البوت"),
 
   new SlashCommandBuilder()
     .setName("ban")
@@ -85,8 +93,11 @@ const commands = [
     .addUserOption(o =>
       o.setName("member").setDescription("العضو").setRequired(true))
     .addIntegerOption(o =>
-      o.setName("minutes").setDescription("المدة بالدقائق")
-        .setMinValue(1).setMaxValue(40320).setRequired(true)),
+      o.setName("minutes")
+        .setDescription("المدة بالدقائق")
+        .setMinValue(1)
+        .setMaxValue(40320)
+        .setRequired(true)),
 
   new SlashCommandBuilder()
     .setName("untimeout")
@@ -100,8 +111,11 @@ const commands = [
     .setDescription("حذف رسائل")
     .setDefaultMemberPermissions(P.ManageMessages)
     .addIntegerOption(o =>
-      o.setName("amount").setDescription("عدد الرسائل")
-        .setMinValue(1).setMaxValue(100).setRequired(true)),
+      o.setName("amount")
+        .setDescription("عدد الرسائل")
+        .setMinValue(1)
+        .setMaxValue(100)
+        .setRequired(true)),
 
   new SlashCommandBuilder()
     .setName("lock")
@@ -129,25 +143,33 @@ const commands = [
     .addStringOption(o =>
       o.setName("prize").setDescription("الجائزة").setRequired(true))
     .addIntegerOption(o =>
-      o.setName("minutes").setDescription("المدة بالدقائق")
-        .setMinValue(1).setMaxValue(10080).setRequired(true))
+      o.setName("minutes")
+        .setDescription("المدة بالدقائق")
+        .setMinValue(1)
+        .setMaxValue(10080)
+        .setRequired(true))
     .addIntegerOption(o =>
-      o.setName("winners").setDescription("عدد الفائزين")
-        .setMinValue(1).setMaxValue(20).setRequired(true)),
+      o.setName("winners")
+        .setDescription("عدد الفائزين")
+        .setMinValue(1)
+        .setMaxValue(20)
+        .setRequired(true)),
 
   new SlashCommandBuilder()
     .setName("reroll")
     .setDescription("إعادة سحب قيف أوي")
     .setDefaultMemberPermissions(P.ManageGuild)
     .addStringOption(o =>
-      o.setName("message_id").setDescription("رقم رسالة القيف أوي")
+      o.setName("message_id")
+        .setDescription("رقم رسالة القيف أوي")
         .setRequired(true)),
 
   new SlashCommandBuilder()
     .setName("play")
     .setDescription("تشغيل أغنية")
     .addStringOption(o =>
-      o.setName("song").setDescription("اسم الأغنية أو رابطها")
+      o.setName("song")
+        .setDescription("اسم الأغنية أو رابطها")
         .setRequired(true)),
 
   ...["pause", "resume", "skip", "stop", "queue", "leave"].map(name =>
@@ -160,14 +182,27 @@ const commands = [
     .setName("volume")
     .setDescription("تغيير مستوى الصوت")
     .addIntegerOption(o =>
-      o.setName("amount").setDescription("من 1 إلى 100")
-        .setMinValue(1).setMaxValue(100).setRequired(true))
-].map(command => command.toJSON());async function getSong(input) {
+      o.setName("amount")
+        .setDescription("من 1 إلى 100")
+        .setMinValue(1)
+        .setMaxValue(100)
+        .setRequired(true))
+].map(command => command.toJSON());
+
+// ================= MUSIC =================
+
+async function getSong(input) {
   if (/^https?:\/\//i.test(input)) {
-    return { url: input, title: input };
+    return {
+      url: input,
+      title: input
+    };
   }
 
-  const results = await play.search(input, { limit: 1 });
+  const results = await play.search(input, {
+    limit: 1
+  });
+
   if (!results.length) return null;
 
   return {
@@ -178,6 +213,7 @@ const commands = [
 
 async function playNext(guildId) {
   const state = musicQueues.get(guildId);
+
   if (!state || !state.songs.length) return;
 
   const song = state.songs[0];
@@ -193,33 +229,47 @@ async function playNext(guildId) {
     });
 
     resource.volume.setVolume(state.volume);
+
     state.resource = resource;
     state.player.play(resource);
 
     await state.textChannel.send(
       `🎵 الآن يتم تشغيل: **${song.title}**`
     );
+
   } catch (error) {
     console.error("Music error:", error);
+
     state.songs.shift();
-    playNext(guildId);
+    state.resource = null;
+
+    if (state.songs.length) {
+      await playNext(guildId);
+    }
   }
 }
 
+// ================= GIVEAWAYS =================
+
 async function endGiveaway(messageId) {
   const data = giveaways.get(messageId);
+
   if (!data) return;
 
   try {
     const channel = await client.channels.fetch(data.channelId);
     const message = await channel.messages.fetch(messageId);
+
     const reaction = message.reactions.cache.get("🎉");
 
     const users = reaction
       ? await reaction.users.fetch()
       : new Map();
 
-    const pool = [...users.filter(user => !user.bot).values()];
+    const pool = [
+      ...users.filter(user => !user.bot).values()
+    ];
+
     const winners = [];
 
     while (winners.length < data.winners && pool.length) {
@@ -235,19 +285,35 @@ async function endGiveaway(messageId) {
         ? `🎉 الفائزون: ${winners.map(u => `<@${u.id}>`).join(" ")}\nالجائزة: **${data.prize}**`
         : "انتهى القيف أوي ولم يوجد مشاركون."
     );
+
   } catch (error) {
     console.error("Giveaway error:", error);
   }
 }
 
+// ================= READY =================
+
 client.once("ready", () => {
-  console.log(`M7 Online: ${client.user.tag}`);
+  console.log("--------------------------------");
+  console.log(`M7 ONLINE: ${client.user.tag}`);
+  console.log("--------------------------------");
 });
+
+client.on("error", error => {
+  console.error("Discord client error:", error);
+});
+
+// ================= INTERACTIONS =================
 
 client.on("interactionCreate", async interaction => {
   try {
+
+    // ========== BUTTONS ==========
+
     if (interaction.isButton()) {
+
       if (interaction.customId === "open_ticket") {
+
         const existing = interaction.guild.channels.cache.find(
           channel =>
             channel.type === ChannelType.GuildText &&
@@ -261,33 +327,46 @@ client.on("interactionCreate", async interaction => {
           });
         }
 
+        const permissionOverwrites = [
+          {
+            id: interaction.guild.roles.everyone.id,
+            deny: [P.ViewChannel]
+          },
+          {
+            id: interaction.user.id,
+            allow: [
+              P.ViewChannel,
+              P.SendMessages,
+              P.ReadMessageHistory
+            ]
+          },
+          {
+            id: client.user.id,
+            allow: [
+              P.ViewChannel,
+              P.SendMessages,
+              P.ManageChannels,
+              P.ReadMessageHistory
+            ]
+          }
+        ];
+
+        if (STAFF_ROLE_ID) {
+          permissionOverwrites.push({
+            id: STAFF_ROLE_ID,
+            allow: [
+              P.ViewChannel,
+              P.SendMessages,
+              P.ReadMessageHistory
+            ]
+          });
+        }
+
         const channel = await interaction.guild.channels.create({
-          name: `ticket-${interaction.user.id}`,
+          name: `ticket-${interaction.user.username}`.slice(0, 90),
           type: ChannelType.GuildText,
           topic: `ticket-owner:${interaction.user.id}`,
-          permissionOverwrites: [
-            {
-              id: interaction.guild.roles.everyone.id,
-              deny: [P.ViewChannel]
-            },
-            {
-              id: interaction.user.id,
-              allow: [
-                P.ViewChannel,
-                P.SendMessages,
-                P.ReadMessageHistory
-              ]
-            },
-            {
-              id: client.user.id,
-              allow: [
-                P.ViewChannel,
-                P.SendMessages,
-                P.ManageChannels,
-                P.ReadMessageHistory
-              ]
-            }
-          ]
+          permissionOverwrites
         });
 
         const row = new ActionRowBuilder().addComponents(
@@ -310,24 +389,34 @@ client.on("interactionCreate", async interaction => {
       }
 
       if (interaction.customId === "close_ticket") {
+
         const ownerId = interaction.channel.topic?.replace(
-          "ticket-owner:", ""
+          "ticket-owner:",
+          ""
         );
 
         const isOwner = ownerId === interaction.user.id;
-        const isAdmin = interaction.memberPermissions?.has(P.ManageChannels);
 
-        if (!isOwner && !isAdmin) {
+        const isAdmin =
+          interaction.memberPermissions?.has(P.ManageChannels);
+
+        if (!ownerId || (!isOwner && !isAdmin)) {
           return interaction.reply({
             content: "❌ لا يمكنك إغلاق هذه التذكرة.",
             ephemeral: true
           });
         }
 
-        await interaction.reply("🔒 سيتم إغلاق التذكرة بعد 5 ثوانٍ.");
+        await interaction.reply(
+          "🔒 سيتم إغلاق التذكرة بعد 5 ثوانٍ."
+        );
+
+        const channel = interaction.channel;
+
         setTimeout(() => {
-          interaction.channel.delete().catch(() => {});
+          channel.delete().catch(() => {});
         }, 5000);
+
         return;
       }
     }
@@ -337,28 +426,57 @@ client.on("interactionCreate", async interaction => {
     const name = interaction.commandName;
     const guildId = interaction.guildId;
 
+    // ========== PING ==========
+
     if (name === "ping") {
       return interaction.reply(
         `🏓 M7 يعمل! سرعة الاستجابة: ${client.ws.ping}ms`
       );
     }
 
+    // ========== HELP ==========
+
     if (name === "help") {
+
       const embed = new EmbedBuilder()
-        .setTitle("M7 | الأوامر")
+        .setTitle("M7 | قائمة الأوامر")
         .setColor(0x5865F2)
         .setDescription(
-          "**الإدارة:** `/ban` `/kick` `/timeout` `/untimeout` `/clear` `/lock` `/unlock`\n\n" +
-          "**التذاكر:** `/ticket-panel` `/close-ticket`\n\n" +
-          "**القيف أوي:** `/giveaway` `/reroll`\n\n" +
-          "**الموسيقى:** `/play` `/pause` `/resume` `/skip` `/stop` `/queue` `/volume` `/leave`"
-        );
+          "**الإدارة:**\n" +
+          "`/ban` `/kick` `/timeout` `/untimeout`\n" +
+          "`/clear` `/lock` `/unlock`\n\n" +
 
-      return interaction.reply({ embeds: [embed] });
-    }    if (name === "ticket-panel") {
+          "**التذاكر:**\n" +
+          "`/ticket-panel` `/close-ticket`\n\n" +
+
+          "**القيف أوي:**\n" +
+          "`/giveaway` `/reroll`\n\n" +
+
+          "**الموسيقى:**\n" +
+          "`/play` `/pause` `/resume` `/skip`\n" +
+          "`/stop` `/queue` `/volume` `/leave`\n\n" +
+
+          "**عام:**\n" +
+          "`/ping` `/help`"
+        )
+        .setFooter({
+          text: "M7 BOT"
+        });
+
+      return interaction.reply({
+        embeds: [embed]
+      });
+    }
+
+    // ========== TICKET PANEL ==========
+
+    if (name === "ticket-panel") {
+
       const embed = new EmbedBuilder()
         .setTitle("🎫 الدعم الفني")
-        .setDescription("اضغط الزر لفتح تذكرة مع الإدارة.")
+        .setDescription(
+          "تحتاج مساعدة؟\nاضغط الزر بالأسفل لفتح تذكرة مع الإدارة."
+        )
         .setColor(0x5865F2);
 
       const row = new ActionRowBuilder().addComponents(
@@ -380,13 +498,19 @@ client.on("interactionCreate", async interaction => {
       });
     }
 
+    // ========== CLOSE TICKET COMMAND ==========
+
     if (name === "close-ticket") {
+
       const ownerId = interaction.channel.topic?.replace(
-        "ticket-owner:", ""
+        "ticket-owner:",
+        ""
       );
 
       const isOwner = ownerId === interaction.user.id;
-      const isAdmin = interaction.memberPermissions?.has(P.ManageChannels);
+
+      const isAdmin =
+        interaction.memberPermissions?.has(P.ManageChannels);
 
       if (!ownerId || (!isOwner && !isAdmin)) {
         return interaction.reply({
@@ -395,14 +519,23 @@ client.on("interactionCreate", async interaction => {
         });
       }
 
-      await interaction.reply("🔒 سيتم حذف التذكرة بعد 5 ثوانٍ.");
+      await interaction.reply(
+        "🔒 سيتم حذف التذكرة بعد 5 ثوانٍ."
+      );
+
+      const channel = interaction.channel;
+
       setTimeout(() => {
-        interaction.channel.delete().catch(() => {});
+        channel.delete().catch(() => {});
       }, 5000);
+
       return;
     }
 
+    // ========== GIVEAWAY ==========
+
     if (name === "giveaway") {
+
       const prize = interaction.options.getString("prize");
       const minutes = interaction.options.getInteger("minutes");
       const winners = interaction.options.getInteger("winners");
@@ -440,7 +573,10 @@ client.on("interactionCreate", async interaction => {
       });
     }
 
+    // ========== REROLL ==========
+
     if (name === "reroll") {
+
       const messageId = interaction.options.getString("message_id");
       const data = endedGiveaways.get(messageId);
 
@@ -453,13 +589,16 @@ client.on("interactionCreate", async interaction => {
 
       const channel = await client.channels.fetch(data.channelId);
       const message = await channel.messages.fetch(messageId);
+
       const reaction = message.reactions.cache.get("🎉");
 
       const users = reaction
         ? await reaction.users.fetch()
         : new Map();
 
-      const pool = [...users.filter(user => !user.bot).values()];
+      const pool = [
+        ...users.filter(user => !user.bot).values()
+      ];
 
       if (!pool.length) {
         return interaction.reply({
@@ -468,12 +607,18 @@ client.on("interactionCreate", async interaction => {
         });
       }
 
-      const winner = pool[Math.floor(Math.random() * pool.length)];
+      const winner = pool[
+        Math.floor(Math.random() * pool.length)
+      ];
 
       return interaction.reply(
-        `🎉 الفائز الجديد: <@${winner.id}> — الجائزة: **${data.prize}**`
+        `🎉 الفائز الجديد: <@${winner.id}>\nالجائزة: **${data.prize}**`
       );
-    }    const permissions = {
+    }
+
+    // ========== MODERATION PERMISSIONS ==========
+
+    const permissions = {
       ban: P.BanMembers,
       kick: P.KickMembers,
       timeout: P.ModerateMembers,
@@ -484,6 +629,7 @@ client.on("interactionCreate", async interaction => {
     };
 
     if (permissions[name]) {
+
       if (!interaction.memberPermissions?.has(permissions[name])) {
         return interaction.reply({
           content: "❌ ليس لديك الصلاحية المطلوبة.",
@@ -501,18 +647,27 @@ client.on("interactionCreate", async interaction => {
       }
     }
 
+    // ========== BAN / KICK / TIMEOUT ==========
+
     if (["ban", "kick", "timeout", "untimeout"].includes(name)) {
+
       const user = interaction.options.getUser("member");
-      const member = await interaction.guild.members.fetch(user.id).catch(() => null);
+
+      const member = await interaction.guild.members
+        .fetch(user.id)
+        .catch(() => null);
 
       if (!member) {
         return interaction.reply({
-          content: "❌ العضو غير موجود.",
+          content: "❌ العضو غير موجود في السيرفر.",
           ephemeral: true
         });
       }
 
-      if (member.id === interaction.user.id || member.id === client.user.id) {
+      if (
+        member.id === interaction.user.id ||
+        member.id === client.user.id
+      ) {
         return interaction.reply({
           content: "❌ لا يمكنك اختيار نفسك أو البوت.",
           ephemeral: true
@@ -520,6 +675,7 @@ client.on("interactionCreate", async interaction => {
       }
 
       if (name === "ban") {
+
         if (!member.bannable) {
           return interaction.reply({
             content: "❌ لا أستطيع حظر هذا العضو بسبب ترتيب الرتب.",
@@ -528,13 +684,17 @@ client.on("interactionCreate", async interaction => {
         }
 
         await member.ban({
-          reason: interaction.options.getString("reason") || "بدون سبب"
+          reason:
+            interaction.options.getString("reason") || "بدون سبب"
         });
 
-        return interaction.reply(`🔨 تم حظر ${user.tag}.`);
+        return interaction.reply(
+          `🔨 تم حظر ${user.tag}.`
+        );
       }
 
       if (name === "kick") {
+
         if (!member.kickable) {
           return interaction.reply({
             content: "❌ لا أستطيع طرد هذا العضو بسبب ترتيب الرتب.",
@@ -546,10 +706,13 @@ client.on("interactionCreate", async interaction => {
           interaction.options.getString("reason") || "بدون سبب"
         );
 
-        return interaction.reply(`👢 تم طرد ${user.tag}.`);
+        return interaction.reply(
+          `👢 تم طرد ${user.tag}.`
+        );
       }
 
       if (name === "timeout") {
+
         if (!member.moderatable) {
           return interaction.reply({
             content: "❌ لا أستطيع إسكات هذا العضو بسبب ترتيب الرتب.",
@@ -558,6 +721,7 @@ client.on("interactionCreate", async interaction => {
         }
 
         const minutes = interaction.options.getInteger("minutes");
+
         await member.timeout(minutes * 60000);
 
         return interaction.reply(
@@ -566,14 +730,32 @@ client.on("interactionCreate", async interaction => {
       }
 
       if (name === "untimeout") {
+
+        if (!member.moderatable) {
+          return interaction.reply({
+            content: "❌ لا أستطيع فك الإسكات عن هذا العضو.",
+            ephemeral: true
+          });
+        }
+
         await member.timeout(null);
-        return interaction.reply(`🔊 تم فك الإسكات عن ${user.tag}.`);
+
+        return interaction.reply(
+          `🔊 تم فك الإسكات عن ${user.tag}.`
+        );
       }
     }
 
+    // ========== CLEAR ==========
+
     if (name === "clear") {
+
       const amount = interaction.options.getInteger("amount");
-      const deleted = await interaction.channel.bulkDelete(amount, true);
+
+      const deleted = await interaction.channel.bulkDelete(
+        amount,
+        true
+      );
 
       return interaction.reply({
         content: `🧹 تم حذف ${deleted.size} رسالة.`,
@@ -581,26 +763,45 @@ client.on("interactionCreate", async interaction => {
       });
     }
 
+    // ========== LOCK / UNLOCK ==========
+
     if (name === "lock" || name === "unlock") {
+
       const locked = name === "lock";
 
       await interaction.channel.permissionOverwrites.edit(
         interaction.guild.roles.everyone,
-        { SendMessages: !locked }
+        {
+          SendMessages: !locked
+        }
       );
 
       return interaction.reply(
-        locked ? "🔒 تم قفل القناة." : "🔓 تم فتح القناة."
+        locked
+          ? "🔒 تم قفل القناة."
+          : "🔓 تم فتح القناة."
       );
     }
 
+    // ========== MUSIC COMMANDS ==========
+
     if ([
-      "play", "pause", "resume", "skip",
-      "stop", "queue", "volume", "leave"
+      "play",
+      "pause",
+      "resume",
+      "skip",
+      "stop",
+      "queue",
+      "volume",
+      "leave"
     ].includes(name)) {
+
       let state = musicQueues.get(guildId);
 
+      // PLAY
+
       if (name === "play") {
+
         const voiceChannel = interaction.member.voice.channel;
 
         if (!voiceChannel) {
@@ -617,150 +818,11 @@ client.on("interactionCreate", async interaction => {
         );
 
         if (!song) {
-          return interaction.editReply("❌ لم أجد الأغنية.");
+          return interaction.editReply(
+            "❌ لم أجد الأغنية."
+          );
         }
 
         if (!state) {
-          const connection = joinVoiceChannel({
-            channelId: voiceChannel.id,
-            guildId,
-            adapterCreator: interaction.guild.voiceAdapterCreator,
-            selfDeaf: true
-          });
 
-          await entersState(
-            connection,
-            VoiceConnectionStatus.Ready,
-            20000
-          );
-
-          const player = createAudioPlayer();
-          connection.subscribe(player);
-
-          state = {
-            connection,
-            player,
-            songs: [],
-            volume: 0.5,
-            textChannel: interaction.channel,
-            resource: null
-          };
-
-          musicQueues.set(guildId, state);
-
-          player.on(AudioPlayerStatus.Idle, () => {
-            const current = musicQueues.get(guildId);
-            if (!current) return;
-
-            current.songs.shift();
-            playNext(guildId);
-          });
-
-          player.on("error", error => {
-            console.error("Player error:", error);
-          });
-        }
-
-        state.songs.push(song);
-
-        if (state.songs.length === 1) {
-          playNext(guildId);
-        }
-
-        return interaction.editReply(
-          `✅ تمت إضافة **${song.title}** إلى قائمة التشغيل.`
-        );
-      }
-
-      if (!state) {
-        return interaction.reply({
-          content: "❌ لا توجد موسيقى تعمل حالياً.",
-          ephemeral: true
-        });
-      }
-
-      if (name === "pause") {
-        state.player.pause();
-        return interaction.reply("⏸️ تم إيقاف الموسيقى مؤقتاً.");
-      }
-
-      if (name === "resume") {
-        state.player.unpause();
-        return interaction.reply("▶️ تمت متابعة الموسيقى.");
-      }
-
-      if (name === "skip") {
-        state.player.stop();
-        return interaction.reply("⏭️ تم تخطي الأغنية.");
-      }
-
-      if (name === "stop") {
-        state.songs = [];
-        state.player.stop();
-        return interaction.reply("⏹️ تم إيقاف قائمة التشغيل.");
-      }
-
-      if (name === "queue") {
-        const list = state.songs
-          .slice(0, 10)
-          .map((song, index) => `${index + 1}. ${song.title}`)
-          .join("\n");
-
-        return interaction.reply(
-          list ? `🎶 **قائمة التشغيل:**\n${list}` : "القائمة فارغة."
-        );
-      }
-
-      if (name === "volume") {
-        const amount = interaction.options.getInteger("amount");
-        state.volume = amount / 100;
-
-        if (state.resource?.volume) {
-          state.resource.volume.setVolume(state.volume);
-        }
-
-        return interaction.reply(`🔊 تم ضبط الصوت على ${amount}%.`);
-      }
-
-      if (name === "leave") {
-        state.songs = [];
-        state.player.stop();
-        state.connection.destroy();
-        musicQueues.delete(guildId);
-
-        return interaction.reply("👋 خرج M7 من الفويس.");
-      }
-    }
-
-  } catch (error) {
-    console.error("M7 Error:", error);
-
-    const reply = {
-      content: "❌ حدث خطأ. افحص صلاحيات البوت وسجلات التشغيل.",
-      ephemeral: true
-    };
-
-    if (interaction.deferred || interaction.replied) {
-      await interaction.followUp(reply).catch(() => {});
-    } else {
-      await interaction.reply(reply).catch(() => {});
-    }
-  }
-});
-
-async function start() {
-  console.log("Registering M7 commands...");
-
-  await rest.put(
-    Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID),
-    { body: commands }
-  );
-
-  console.log("M7 commands registered!");
-  await client.login(TOKEN);
-}
-
-start().catch(error => {
-  console.error("M7 startup error:", error);
-  process.exit(1);
-});
+          cons
