@@ -1,4 +1,3 @@
-
 const {
   Client,
   GatewayIntentBits,
@@ -10,14 +9,17 @@ const {
   ChannelType,
   ActionRowBuilder,
   ButtonBuilder,
-  ButtonStyle,
+  ButtonStyle
+} = require("discord.js");
+
+const {
   AudioPlayerStatus,
   joinVoiceChannel,
   createAudioPlayer,
   createAudioResource,
   entersState,
   VoiceConnectionStatus
-} = require("discord.js");
+} = require("@discordjs/voice");
 
 const play = require("play-dl");
 
@@ -45,24 +47,18 @@ const client = new Client({
 
 const rest = new REST({ version: "10" }).setToken(TOKEN);
 
-// تخزين مؤقت للموسيقى والقيف أوي
 const musicQueues = new Map();
 const giveaways = new Map();
 const endedGiveaways = new Map();
 
-// =========================
-// أوامر البوت
-// =========================
-
 const commands = [
-
   new SlashCommandBuilder()
     .setName("ping")
     .setDescription("فحص سرعة البوت"),
 
   new SlashCommandBuilder()
     .setName("help")
-    .setDescription("عرض جميع أوامر M7"),
+    .setDescription("عرض أوامر M7"),
 
   new SlashCommandBuilder()
     .setName("ban")
@@ -154,46 +150,35 @@ const commands = [
       o.setName("song").setDescription("اسم الأغنية أو رابطها")
         .setRequired(true)),
 
-  new SlashCommandBuilder()
-    .setName("pause")
-    .setDescription("إيقاف الموسيقى مؤقتاً"),
-
-  new SlashCommandBuilder()
-    .setName("resume")
-    .setDescription("متابعة الموسيقى"),
-
-  new SlashCommandBuilder()
-    .setName("skip")
-    .setDescription("تخطي الأغنية"),
-
-  new SlashCommandBuilder()
-    .setName("stop")
-    .setDescription("إيقاف قائمة الموسيقى"),
-
-  new SlashCommandBuilder()
-    .setName("queue")
-    .setDescription("عرض قائمة الأغاني"),
+  ...["pause", "resume", "skip", "stop", "queue", "leave"].map(name =>
+    new SlashCommandBuilder()
+      .setName(name)
+      .setDescription(`أمر الموسيقى: ${name}`)
+  ),
 
   new SlashCommandBuilder()
     .setName("volume")
     .setDescription("تغيير مستوى الصوت")
     .addIntegerOption(o =>
-      o.setName("amount").setDescription("الصوت من 1 إلى 100")
-        .setMinValue(1).setMaxValue(100).setRequired(true)),
+      o.setName("amount").setDescription("من 1 إلى 100")
+        .setMinValue(1).setMaxValue(100).setRequired(true))
+].map(command => command.toJSON());async function getSong(input) {
+  if (/^https?:\/\//i.test(input)) {
+    return { url: input, title: input };
+  }
 
-  new SlashCommandBuilder()
-    .setName("leave")
-    .setDescription("إخراج البوت من الفويس")
+  const results = await play.search(input, { limit: 1 });
+  if (!results.length) return null;
 
-].map(command => command.toJSON());
-
-// =========================
-// تشغيل الأغاني
-// =========================
+  return {
+    url: results[0].url,
+    title: results[0].title
+  };
+}
 
 async function playNext(guildId) {
   const state = musicQueues.get(guildId);
-  if (!state || state.songs.length === 0) return;
+  if (!state || !state.songs.length) return;
 
   const song = state.songs[0];
 
@@ -209,46 +194,17 @@ async function playNext(guildId) {
 
     resource.volume.setVolume(state.volume);
     state.resource = resource;
-
     state.player.play(resource);
 
     await state.textChannel.send(
       `🎵 الآن يتم تشغيل: **${song.title}**`
     );
-
   } catch (error) {
     console.error("Music error:", error);
     state.songs.shift();
-    await state.textChannel.send(
-      "❌ تعذر تشغيل الأغنية. جرّب رابطاً أو اسماً آخر."
-    ).catch(() => {});
     playNext(guildId);
   }
 }
-
-async function getSong(input) {
-  if (/^https?:\/\//i.test(input)) {
-    return {
-      url: input,
-      title: input
-    };
-  }
-
-  const results = await play.search(input, {
-    limit: 1
-  });
-
-  if (!results.length) return null;
-
-  return {
-    url: results[0].url,
-    title: results[0].title
-  };
-}
-
-// =========================
-// القيف أوي
-// =========================
 
 async function endGiveaway(messageId) {
   const data = giveaways.get(messageId);
@@ -259,19 +215,14 @@ async function endGiveaway(messageId) {
     const message = await channel.messages.fetch(messageId);
     const reaction = message.reactions.cache.get("🎉");
 
-    if (!reaction) {
-      await channel.send("انتهى القيف أوي، ولم يشارك أحد.");
-      giveaways.delete(messageId);
-      return;
-    }
+    const users = reaction
+      ? await reaction.users.fetch()
+      : new Map();
 
-    const users = await reaction.users.fetch();
-    const participants = users.filter(user => !user.bot);
-
-    const pool = [...participants.values()];
+    const pool = [...users.filter(user => !user.bot).values()];
     const winners = [];
 
-    while (winners.length < data.winners && pool.length > 0) {
+    while (winners.length < data.winners && pool.length) {
       const index = Math.floor(Math.random() * pool.length);
       winners.push(pool.splice(index, 1)[0]);
     }
@@ -281,36 +232,22 @@ async function endGiveaway(messageId) {
 
     await channel.send(
       winners.length
-        ? `🎉 مبروك للفائزين: ${winners.map(u => `<@${u.id}>`).join(" ")}\nالجائزة: **${data.prize}**`
+        ? `🎉 الفائزون: ${winners.map(u => `<@${u.id}>`).join(" ")}\nالجائزة: **${data.prize}**`
         : "انتهى القيف أوي ولم يوجد مشاركون."
     );
-
   } catch (error) {
     console.error("Giveaway error:", error);
   }
 }
 
-// =========================
-// عند تشغيل البوت
-// =========================
-
 client.once("ready", () => {
   console.log(`M7 Online: ${client.user.tag}`);
 });
 
-// =========================
-// استقبال الأوامر والأزرار
-// =========================
-
 client.on("interactionCreate", async interaction => {
-
   try {
-
-    // فتح تذكرة من الزر
     if (interaction.isButton()) {
-
       if (interaction.customId === "open_ticket") {
-
         const existing = interaction.guild.channels.cache.find(
           channel =>
             channel.type === ChannelType.GuildText &&
@@ -319,14 +256,13 @@ client.on("interactionCreate", async interaction => {
 
         if (existing) {
           return interaction.reply({
-            content: `لديك تذكرة مفتوحة بالفعل: ${existing}`,
+            content: `لديك تذكرة مفتوحة: ${existing}`,
             ephemeral: true
           });
         }
 
         const channel = await interaction.guild.channels.create({
-          name: `ticket-${interaction.user.username}`
-            .toLowerCase().replace(/[^a-z0-9-]/g, "").slice(0, 90),
+          name: `ticket-${interaction.user.id}`,
           type: ChannelType.GuildText,
           topic: `ticket-owner:${interaction.user.id}`,
           permissionOverwrites: [
@@ -354,7 +290,7 @@ client.on("interactionCreate", async interaction => {
           ]
         });
 
-        const closeButton = new ActionRowBuilder().addComponents(
+        const row = new ActionRowBuilder().addComponents(
           new ButtonBuilder()
             .setCustomId("close_ticket")
             .setLabel("إغلاق التذكرة")
@@ -363,12 +299,12 @@ client.on("interactionCreate", async interaction => {
         );
 
         await channel.send({
-          content: `أهلاً <@${interaction.user.id}>، اشرح لنا طلبك وسيساعدك فريق الإدارة.`,
-          components: [closeButton]
+          content: `أهلاً <@${interaction.user.id}>، اكتب طلبك هنا.`,
+          components: [row]
         });
 
         return interaction.reply({
-          content: `✅ تم إنشاء تذكرتك: ${channel}`,
+          content: `✅ تم إنشاء التذكرة: ${channel}`,
           ephemeral: true
         });
       }
@@ -388,11 +324,10 @@ client.on("interactionCreate", async interaction => {
           });
         }
 
-        await interaction.reply("🔒 سيتم إغلاق التذكرة خلال 5 ثوانٍ.");
+        await interaction.reply("🔒 سيتم إغلاق التذكرة بعد 5 ثوانٍ.");
         setTimeout(() => {
           interaction.channel.delete().catch(() => {});
         }, 5000);
-
         return;
       }
     }
@@ -402,10 +337,6 @@ client.on("interactionCreate", async interaction => {
     const name = interaction.commandName;
     const guildId = interaction.guildId;
 
-    // =========================
-    // أوامر عامة
-    // =========================
-
     if (name === "ping") {
       return interaction.reply(
         `🏓 M7 يعمل! سرعة الاستجابة: ${client.ws.ping}ms`
@@ -414,34 +345,20 @@ client.on("interactionCreate", async interaction => {
 
     if (name === "help") {
       const embed = new EmbedBuilder()
-        .setTitle("M7 | قائمة الأوامر")
+        .setTitle("M7 | الأوامر")
         .setColor(0x5865F2)
         .setDescription(
-          "**الإدارة:**\n" +
-          "`/ban` `/kick` `/timeout` `/untimeout`\n" +
-          "`/clear` `/lock` `/unlock`\n\n" +
-          "**التذاكر:**\n" +
-          "`/ticket-panel` `/close-ticket`\n\n" +
-          "**القيف أوي:**\n" +
-          "`/giveaway` `/reroll`\n\n" +
-          "**الموسيقى:**\n" +
-          "`/play` `/pause` `/resume` `/skip`\n" +
-          "`/stop` `/queue` `/volume` `/leave`\n\n" +
-          "**عام:**\n" +
-          "`/ping` `/help`"
+          "**الإدارة:** `/ban` `/kick` `/timeout` `/untimeout` `/clear` `/lock` `/unlock`\n\n" +
+          "**التذاكر:** `/ticket-panel` `/close-ticket`\n\n" +
+          "**القيف أوي:** `/giveaway` `/reroll`\n\n" +
+          "**الموسيقى:** `/play` `/pause` `/resume` `/skip` `/stop` `/queue` `/volume` `/leave`"
         );
 
       return interaction.reply({ embeds: [embed] });
-    }
-
-    // =========================
-    // التذاكر
-    // =========================
-
-    if (name === "ticket-panel") {
+    }    if (name === "ticket-panel") {
       const embed = new EmbedBuilder()
         .setTitle("🎫 الدعم الفني")
-        .setDescription("اضغط الزر بالأسفل لفتح تذكرة مع الإدارة.")
+        .setDescription("اضغط الزر لفتح تذكرة مع الإدارة.")
         .setColor(0x5865F2);
 
       const row = new ActionRowBuilder().addComponents(
@@ -478,17 +395,12 @@ client.on("interactionCreate", async interaction => {
         });
       }
 
-      await interaction.reply("🔒 سيتم حذف التذكرة خلال 5 ثوانٍ.");
+      await interaction.reply("🔒 سيتم حذف التذكرة بعد 5 ثوانٍ.");
       setTimeout(() => {
         interaction.channel.delete().catch(() => {});
       }, 5000);
-
       return;
     }
-
-    // =========================
-    // القيف أوي
-    // =========================
 
     if (name === "giveaway") {
       const prize = interaction.options.getString("prize");
@@ -547,10 +459,13 @@ client.on("interactionCreate", async interaction => {
         ? await reaction.users.fetch()
         : new Map();
 
-      const pool = [...users.filter(u => !u.bot).values()];
+      const pool = [...users.filter(user => !user.bot).values()];
 
       if (!pool.length) {
-        return interaction.reply("لا يوجد مشاركون لإعادة السحب.");
+        return interaction.reply({
+          content: "لا يوجد مشاركون لإعادة السحب.",
+          ephemeral: true
+        });
       }
 
       const winner = pool[Math.floor(Math.random() * pool.length)];
@@ -558,13 +473,7 @@ client.on("interactionCreate", async interaction => {
       return interaction.reply(
         `🎉 الفائز الجديد: <@${winner.id}> — الجائزة: **${data.prize}**`
       );
-    }
-
-    // =========================
-    // صلاحيات الإدارة
-    // =========================
-
-    const permissions = {
+    }    const permissions = {
       ban: P.BanMembers,
       kick: P.KickMembers,
       timeout: P.ModerateMembers,
@@ -667,7 +576,7 @@ client.on("interactionCreate", async interaction => {
       const deleted = await interaction.channel.bulkDelete(amount, true);
 
       return interaction.reply({
-        content: `🧹 تم حذف ${deleted.size} رسالة. الرسائل الأقدم من 14 يوماً لا تُحذف بهذه الطريقة.`,
+        content: `🧹 تم حذف ${deleted.size} رسالة.`,
         ephemeral: true
       });
     }
@@ -685,15 +594,10 @@ client.on("interactionCreate", async interaction => {
       );
     }
 
-    // =========================
-    // الموسيقى
-    // =========================
-
     if ([
       "play", "pause", "resume", "skip",
       "stop", "queue", "volume", "leave"
     ].includes(name)) {
-
       let state = musicQueues.get(guildId);
 
       if (name === "play") {
@@ -708,8 +612,9 @@ client.on("interactionCreate", async interaction => {
 
         await interaction.deferReply();
 
-        const input = interaction.options.getString("song");
-        const song = await getSong(input);
+        const song = await getSong(
+          interaction.options.getString("song")
+        );
 
         if (!song) {
           return interaction.editReply("❌ لم أجد الأغنية.");
@@ -718,7 +623,7 @@ client.on("interactionCreate", async interaction => {
         if (!state) {
           const connection = joinVoiceChannel({
             channelId: voiceChannel.id,
-            guildId: guildId,
+            guildId,
             adapterCreator: interaction.guild.voiceAdapterCreator,
             selfDeaf: true
           });
@@ -730,7 +635,6 @@ client.on("interactionCreate", async interaction => {
           );
 
           const player = createAudioPlayer();
-
           connection.subscribe(player);
 
           state = {
@@ -745,4 +649,118 @@ client.on("interactionCreate", async interaction => {
           musicQueues.set(guildId, state);
 
           player.on(AudioPlayerStatus.Idle, () => {
-            const current = m
+            const current = musicQueues.get(guildId);
+            if (!current) return;
+
+            current.songs.shift();
+            playNext(guildId);
+          });
+
+          player.on("error", error => {
+            console.error("Player error:", error);
+          });
+        }
+
+        state.songs.push(song);
+
+        if (state.songs.length === 1) {
+          playNext(guildId);
+        }
+
+        return interaction.editReply(
+          `✅ تمت إضافة **${song.title}** إلى قائمة التشغيل.`
+        );
+      }
+
+      if (!state) {
+        return interaction.reply({
+          content: "❌ لا توجد موسيقى تعمل حالياً.",
+          ephemeral: true
+        });
+      }
+
+      if (name === "pause") {
+        state.player.pause();
+        return interaction.reply("⏸️ تم إيقاف الموسيقى مؤقتاً.");
+      }
+
+      if (name === "resume") {
+        state.player.unpause();
+        return interaction.reply("▶️ تمت متابعة الموسيقى.");
+      }
+
+      if (name === "skip") {
+        state.player.stop();
+        return interaction.reply("⏭️ تم تخطي الأغنية.");
+      }
+
+      if (name === "stop") {
+        state.songs = [];
+        state.player.stop();
+        return interaction.reply("⏹️ تم إيقاف قائمة التشغيل.");
+      }
+
+      if (name === "queue") {
+        const list = state.songs
+          .slice(0, 10)
+          .map((song, index) => `${index + 1}. ${song.title}`)
+          .join("\n");
+
+        return interaction.reply(
+          list ? `🎶 **قائمة التشغيل:**\n${list}` : "القائمة فارغة."
+        );
+      }
+
+      if (name === "volume") {
+        const amount = interaction.options.getInteger("amount");
+        state.volume = amount / 100;
+
+        if (state.resource?.volume) {
+          state.resource.volume.setVolume(state.volume);
+        }
+
+        return interaction.reply(`🔊 تم ضبط الصوت على ${amount}%.`);
+      }
+
+      if (name === "leave") {
+        state.songs = [];
+        state.player.stop();
+        state.connection.destroy();
+        musicQueues.delete(guildId);
+
+        return interaction.reply("👋 خرج M7 من الفويس.");
+      }
+    }
+
+  } catch (error) {
+    console.error("M7 Error:", error);
+
+    const reply = {
+      content: "❌ حدث خطأ. افحص صلاحيات البوت وسجلات التشغيل.",
+      ephemeral: true
+    };
+
+    if (interaction.deferred || interaction.replied) {
+      await interaction.followUp(reply).catch(() => {});
+    } else {
+      await interaction.reply(reply).catch(() => {});
+    }
+  }
+});
+
+async function start() {
+  console.log("Registering M7 commands...");
+
+  await rest.put(
+    Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID),
+    { body: commands }
+  );
+
+  console.log("M7 commands registered!");
+  await client.login(TOKEN);
+}
+
+start().catch(error => {
+  console.error("M7 startup error:", error);
+  process.exit(1);
+});
