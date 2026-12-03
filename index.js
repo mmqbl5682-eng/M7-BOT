@@ -826,7 +826,7 @@ client.on("interactionCreate", async interaction => {
         if (!state) {
 
 const connection = joinVoiceChannel({
-  channelId: voiceChannel.id,
+  channelId: (voiceChannel.id,)
   guildId: guildId,
   adapterCreator: interaction.guild.voiceAdapterCreator,
   selfDeaf: true
