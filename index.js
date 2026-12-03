@@ -17,8 +17,12 @@ const TOKEN =
 const CLIENT_ID = process.env.CLIENT_ID;
 const GUILD_ID = "1545516834504048744";
 
-if (!TOKEN || !CLIENT_ID) {
-  throw new Error("Missing bot credentials");
+if (!TOKEN) {
+  throw new Error("TOKEN_NOT_FOUND");
+}
+
+if (!CLIENT_ID) {
+  throw new Error("CLIENT_ID_NOT_FOUND");
 }
 
 const commands = [
@@ -44,27 +48,40 @@ client.once("ready", () => {
 client.on("interactionCreate", async interaction => {
   if (!interaction.isChatInputCommand()) return;
 
-  if (interaction.commandName === "ping") {
-    await interaction.reply("🏓 M7 is online!");
-  }
+  try {
+    if (interaction.commandName === "ping") {
+      await interaction.reply("🏓 M7 is online!");
+    }
 
-  if (interaction.commandName === "help") {
-    const embed = new EmbedBuilder()
-      .setTitle("M7 Bot Commands")
-      .setDescription("/ping - Check status\n/help - Show commands")
-      .setColor(0x5865F2);
+    if (interaction.commandName === "help") {
+      const embed = new EmbedBuilder()
+        .setTitle("M7 Bot Commands")
+        .setDescription("/ping - Check status\n/help - Show commands")
+        .setColor(0x5865F2);
 
-    await interaction.reply({ embeds: [embed] });
+      await interaction.reply({ embeds: [embed] });
+    }
+  } catch (error) {
+    console.error("Command error:", error);
   }
 });
 
 async function start() {
+  console.log("Registering M7 commands...");
+
   await rest.put(
     Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID),
-    { body: commands.map(command => command.toJSON()) }
+    {
+      body: commands.map(command => command.toJSON())
+    }
   );
+
+  console.log("M7 commands registered successfully!");
 
   await client.login(TOKEN);
 }
 
-start().catch(console.error);
+start().catch(error => {
+  console.error("M7 startup error:", error);
+  process.exit(1);
+});
