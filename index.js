@@ -10,7 +10,7 @@ const {
 
 const TOKEN = process.env.DISCORD_TOKEN || process.env.DISCORD_BOT_TOKEN || process.env.BOT_TOKEN || process.env.TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
-
+const GUILD_ID = "1545516834504048744";
 if (!TOKEN || !CLIENT_ID) {
   throw new Error("Missing bot credentials");
 }
