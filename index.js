@@ -54,7 +54,7 @@ client.on("interactionCreate", async interaction => {
 
 async function start() {
   await rest.put(
-    Routes.applicationCommands(CLIENT_ID),
+    Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID)
     { body: commands.map(command => command.toJSON()) }
   );
 
