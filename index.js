@@ -214,30 +214,32 @@ async function sendLog(guild, text) {
 
 async function getSong(input) {
   try {
-    if (/^https?:\/\//i.test(input)) {
-      const info = await play.video_basic_info(input);
+    console.log("M7: Checking song input:", input);
 
+    if (/^https?:\/\/(www\.)?(youtube\.com|youtu\.be)\//i.test(input)) {
       return {
         url: input,
-        title: info.video_details.title || input
+        title: "رابط يوتيوب"
       };
     }
 
     const results = await play.search(input, { limit: 1 });
 
-    if (!results.length) return null;
+    if (!results || results.length === 0) {
+      console.log("M7: No search results found.");
+      return null;
+    }
 
     return {
       url: results[0].url,
-      title: results[0].title
+      title: results[0].title || "أغنية"
     };
   } catch (error) {
-    console.error("Song search error:", error);
+    console.error("M7 GET SONG ERROR:", error);
     return null;
   }
 }
 
-async function startNext(guildId) {
   const state = musicQueues.get(guildId);
 
   if (!state || state.starting || state.songs.length === 0) return;
