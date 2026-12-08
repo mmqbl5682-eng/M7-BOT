@@ -1,16 +1,20 @@
 
+require("dotenv").config();
+
 const {
   Client,
   GatewayIntentBits,
+  Partials,
   REST,
   Routes,
   SlashCommandBuilder,
-  EmbedBuilder,
   PermissionFlagsBits,
+  EmbedBuilder,
   ChannelType,
   ActionRowBuilder,
   ButtonBuilder,
-  ButtonStyle
+  ButtonStyle,
+  AuditLogEvent
 } = require("discord.js");
 
 const {
@@ -24,1059 +28,301 @@ const {
 
 const play = require("play-dl");
 
-const TOKEN = process.env.DISCORD_TOKEN;
-const CLIENT_ID = process.env.CLIENT_ID;
-const GUILD_ID = process.env.GUILD_ID || "1545516834504048744";
-const STAFF_ROLE_ID = process.env.STAFF_ROLE_ID || null;
-
-let LOG_CHANNEL_ID = process.env.LOG_CHANNEL_ID || null;
-let WELCOME_CHANNEL_ID = process.env.WELCOME_CHANNEL_ID || null;
-let AUTO_ROLE_ID = process.env.AUTO_ROLE_ID || null;
-let protectionEnabled = true;
-
-if (!TOKEN || !CLIENT_ID) {
-  throw new Error("Missing DISCORD_TOKEN or CLIENT_ID environment variable.");
-}
-
-const P = PermissionFlagsBits;
-
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMembers,
     GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.GuildVoiceStates,
-    GatewayIntentBits.MessageContent
+    GatewayIntentBits.MessageContent,
+    GatewayIntentBits.GuildModeration,
+    GatewayIntentBits.GuildVoiceStates
+  ],
+  partials: [
+    Partials.Message,
+    Partials.Channel,
+    Partials.GuildMember,
+    Partials.User
   ]
 });
 
-const rest = new REST({ version: "10" }).setToken(TOKEN);
+const TOKEN = process.env.DISCORD_TOKEN;
+const CLIENT_ID = process.env.CLIENT_ID;
+const GUILD_ID = process.env.GUILD_ID;
 
-const musicQueues = new Map();
+if (!TOKEN || !CLIENT_ID || !GUILD_ID) {
+  console.error("Missing bot credentials");
+  process.exit(1);
+}
+
+const musicStates = new Map();
 const giveaways = new Map();
-const endedGiveaways = new Map();
-const spamTracker = new Map();
+const ticketChannels = new Map();
+const trustedUsers = new Set();
 
 const commands = [
   new SlashCommandBuilder()
     .setName("ping")
-    .setDescription("فحص سرعة البوت"),
-
-  new SlashCommandBuilder()
-    .setName("help")
-    .setDescription("عرض أوامر M7"),
+    .setDescription("Check bot response"),
 
   new SlashCommandBuilder()
     .setName("ban")
-    .setDescription("حظر عضو")
-    .setDefaultMemberPermissions(P.BanMembers)
-    .addUserOption(o =>
-      o.setName("member").setDescription("العضو").setRequired(true))
-    .addStringOption(o =>
-      o.setName("reason").setDescription("السبب")),
+    .setDescription("Ban a member")
+    .addUserOption(option =>
+      option.setName("user")
+        .setDescription("Member")
+        .setRequired(true))
+    .addStringOption(option =>
+      option.setName("reason")
+        .setDescription("Reason")),
 
   new SlashCommandBuilder()
     .setName("kick")
-    .setDescription("طرد عضو")
-    .setDefaultMemberPermissions(P.KickMembers)
-    .addUserOption(o =>
-      o.setName("member").setDescription("العضو").setRequired(true))
-    .addStringOption(o =>
-      o.setName("reason").setDescription("السبب")),
+    .setDescription("Kick a member")
+    .addUserOption(option =>
+      option.setName("user")
+        .setDescription("Member")
+        .setRequired(true))
+    .addStringOption(option =>
+      option.setName("reason")
+        .setDescription("Reason")),
 
   new SlashCommandBuilder()
     .setName("timeout")
-    .setDescription("إسكات عضو")
-    .setDefaultMemberPermissions(P.ModerateMembers)
-    .addUserOption(o =>
-      o.setName("member").setDescription("العضو").setRequired(true))
-    .addIntegerOption(o =>
-      o.setName("minutes").setDescription("المدة بالدقائق")
-        .setMinValue(1).setMaxValue(40320).setRequired(true)),
-
-  new SlashCommandBuilder()
-    .setName("untimeout")
-    .setDescription("فك إسكات عضو")
-    .setDefaultMemberPermissions(P.ModerateMembers)
-    .addUserOption(o =>
-      o.setName("member").setDescription("العضو").setRequired(true)),
+    .setDescription("Timeout a member")
+    .addUserOption(option =>
+      option.setName("user")
+        .setDescription("Member")
+        .setRequired(true))
+    .addIntegerOption(option =>
+      option.setName("minutes")
+        .setDescription("Minutes")
+        .setRequired(true)
+        .setMinValue(1)
+        .setMaxValue(40320)),
 
   new SlashCommandBuilder()
     .setName("clear")
-    .setDescription("حذف رسائل")
-    .setDefaultMemberPermissions(P.ManageMessages)
-    .addIntegerOption(o =>
-      o.setName("amount").setDescription("العدد")
-        .setMinValue(1).setMaxValue(100).setRequired(true)),
+    .setDescription("Delete messages")
+    .addIntegerOption(option =>
+      option.setName("amount")
+        .setDescription("Amount from 1 to 100")
+        .setRequired(true)
+        .setMinValue(1)
+        .setMaxValue(100)),
 
   new SlashCommandBuilder()
     .setName("lock")
-    .setDescription("قفل القناة")
-    .setDefaultMemberPermissions(P.ManageChannels),
+    .setDescription("Lock this channel"),
 
   new SlashCommandBuilder()
     .setName("unlock")
-    .setDescription("فتح القناة")
-    .setDefaultMemberPermissions(P.ManageChannels),
+    .setDescription("Unlock this channel"),
 
   new SlashCommandBuilder()
-    .setName("ticket-panel")
-    .setDescription("إنشاء لوحة التذاكر")
-    .setDefaultMemberPermissions(P.ManageChannels),
+    .setName("ticket")
+    .setDescription("Create a support ticket"),
 
   new SlashCommandBuilder()
-    .setName("close-ticket")
-    .setDescription("إغلاق التذكرة"),
+    .setName("close")
+    .setDescription("Close this ticket"),
 
   new SlashCommandBuilder()
     .setName("giveaway")
-    .setDescription("إنشاء سحب")
-    .setDefaultMemberPermissions(P.ManageGuild)
-    .addStringOption(o =>
-      o.setName("prize").setDescription("الجائزة").setRequired(true))
-    .addIntegerOption(o =>
-      o.setName("minutes").setDescription("المدة بالدقائق")
-        .setMinValue(1).setMaxValue(10080).setRequired(true))
-    .addIntegerOption(o =>
-      o.setName("winners").setDescription("عدد الفائزين")
-        .setMinValue(1).setMaxValue(20).setRequired(true)),
-
-  new SlashCommandBuilder()
-    .setName("reroll")
-    .setDescription("إعادة سحب فائز")
-    .setDefaultMemberPermissions(P.ManageGuild)
-    .addStringOption(o =>
-      o.setName("message_id").setDescription("رقم رسالة السحب").setRequired(true)),
-
+    .setDescription("Start a giveaway")
+    .addStringOption(option =>
+      option.setName("prize")
+        .setDescription("Giveaway prize")
+        .setRequired(true))
+    .addIntegerOption(option =>
+      option.setName("minutes")
+        .setDescription("Duration in minutes")
+        .setRequired(true)
+        .setMinValue(1))
+    .addIntegerOption(option =>
+      option.setName("winners")
+        .setDescription("Number of winners")
+        .setRequired(true)
+        .setMinValue(1))
   new SlashCommandBuilder()
     .setName("play")
-    .setDescription("تشغيل أغنية من يوتيوب")
-    .addStringOption(o =>
-      o.setName("song").setDescription("اسم الأغنية أو رابط يوتيوب").setRequired(true)),
+    .setDescription("Play music")
+    .addStringOption(option =>
+      option.setName("song")
+        .setDescription("Song name or URL")
+        .setRequired(true)),
 
-  ...["pause", "resume", "skip", "stop", "queue", "leave"].map(n =>
-    new SlashCommandBuilder()
-      .setName(n)
-      .setDescription(`أمر موسيقى: ${n}`)
-  ),
+  new SlashCommandBuilder()
+    .setName("pause")
+    .setDescription("Pause music"),
+
+  new SlashCommandBuilder()
+    .setName("resume")
+    .setDescription("Resume music"),
+
+  new SlashCommandBuilder()
+    .setName("skip")
+    .setDescription("Skip current song"),
+
+  new SlashCommandBuilder()
+    .setName("stop")
+    .setDescription("Stop music"),
+
+  new SlashCommandBuilder()
+    .setName("queue")
+    .setDescription("Show music queue"),
 
   new SlashCommandBuilder()
     .setName("volume")
-    .setDescription("تغيير مستوى الصوت")
-    .addIntegerOption(o =>
-      o.setName("amount").setDescription("من 1 إلى 100")
-        .setMinValue(1).setMaxValue(100).setRequired(true)),
+    .setDescription("Set music volume")
+    .addIntegerOption(option =>
+      option.setName("amount")
+        .setDescription("Volume from 1 to 100")
+        .setRequired(true)
+        .setMinValue(1)
+        .setMaxValue(100)),
 
   new SlashCommandBuilder()
-    .setName("set-welcome")
-    .setDescription("تحديد قناة الترحيب")
-    .setDefaultMemberPermissions(P.ManageGuild)
-    .addChannelOption(o =>
-      o.setName("channel").setDescription("القناة")
-        .addChannelTypes(ChannelType.GuildText).setRequired(true)),
+    .setName("leave")
+    .setDescription("Leave voice channel"),
+  
+].map(command => command.toJSON());
 
-  new SlashCommandBuilder()
-    .setName("set-logs")
-    .setDescription("تحديد قناة السجلات")
-    .setDefaultMemberPermissions(P.ManageGuild)
-    .addChannelOption(o =>
-      o.setName("channel").setDescription("القناة")
-        .addChannelTypes(ChannelType.GuildText).setRequired(true)),
+async function registerCommands() {
+  const rest = new REST({ version: "10" }).setToken(TOKEN);
 
-  new SlashCommandBuilder()
-    .setName("set-autorole")
-    .setDescription("تحديد رتبة تلقائية")
-    .setDefaultMemberPermissions(P.ManageGuild)
-    .addRoleOption(o =>
-      o.setName("role").setDescription("الرتبة").setRequired(true)),
-
-  new SlashCommandBuilder()
-    .setName("protection")
-    .setDescription("تشغيل أو إيقاف الحماية")
-    .setDefaultMemberPermissions(P.ManageGuild)
-    .addBooleanOption(o =>
-      o.setName("enabled").setDescription("تفعيل الحماية").setRequired(true))
-].map(c => c.toJSON());
-
-// ================= LOGGING =================
-
-async function sendLog(guild, text) {
-  if (!LOG_CHANNEL_ID) return;
-
-  const channel = await guild.channels.fetch(LOG_CHANNEL_ID).catch(() => null);
-
-  if (channel?.isTextBased()) {
-    await channel.send(text).catch(() => {});
-  }
-}
-
-// ================= MUSIC =================
-
-async function getSong(input) {
-  try {
-    console.log("M7: Checking song input:", input);
-
-    if (/^https?:\/\/(www\.)?(youtube\.com|youtu\.be)\//i.test(input)) {
-      return {
-        url: input,
-        title: "رابط يوتيوب"
-      };
-    }
-
-    const results = await play.search(input, { limit: 1 });
-
-    if (!results || results.length === 0) {
-      console.log("M7: No search results found.");
-      return null;
-    }
-
-    return {
-      url: results[0].url,
-      title: results[0].title || "أغنية"
-    };
-  } catch (error) {
-    console.error("M7 GET SONG ERROR:", error);
-    return null;
-  }
-}
-
-  const state = musicQueues.get(guildId);
-
-  if (!state || state.starting || state.songs.length === 0) return;
-
-  state.starting = true;
-
-  try {
-    const song = state.songs[0];
-
-    const source = await play.stream(song.url, {
-      discordPlayerCompatibility: true
-    });
-
-    const resource = createAudioResource(source.stream, {
-      inputType: source.type,
-      inlineVolume: true
-    });
-
-    resource.volume.setVolume(state.volume);
-
-    state.resource = resource;
-    state.player.play(resource);
-
-    await state.textChannel.send(
-      `🎵 الآن يتم تشغيل: **${song.title}**`
-    );
-  } catch (error) {
-    console.error("Music stream error:", error);
-
-    await state.textChannel.send(
-      "❌ تعذر تشغيل هذا المقطع. جرّب رابطًا أو أغنية أخرى."
-    ).catch(() => {});
-
-    state.songs.shift();
-    state.resource = null;
-    state.starting = false;
-
-    if (state.songs.length) {
-      return startNext(guildId);
-    }
-
-    return;
-  }
-
-  state.starting = false;
-}
-
-function createMusicState(guild, voiceChannel, textChannel) {
-  const player = createAudioPlayer();
-
-  const connection = joinVoiceChannel({
-    channelId: voiceChannel.id,
-    guildId: guild.id,
-    adapterCreator: guild.voiceAdapterCreator,
-    selfDeaf: true
-  });
-
-  const state = {
-    guildId: guild.id,
-    voiceChannel,
-    textChannel,
-    player,
-    connection,
-    songs: [],
-    resource: null,
-    volume: 0.5,
-    starting: false
-  };
-
-  musicQueues.set(guild.id, state);
-
-  connection.subscribe(player);
-
-  connection.on(VoiceConnectionStatus.Disconnected, async () => {
-    try {
-      await Promise.race([
-        entersState(connection, VoiceConnectionStatus.Signalling, 5000),
-        entersState(connection, VoiceConnectionStatus.Connecting, 5000)
-      ]);
-    } catch {
-      connection.destroy();
-      musicQueues.delete(guild.id);
-    }
-  });
-
-  player.on(AudioPlayerStatus.Idle, () => {
-    if (state.songs.length) {
-      state.songs.shift();
-    }
-
-    state.resource = null;
-
-    if (state.songs.length) {
-      startNext(guild.id);
-    }
-  });
-
-  player.on("error", error => {
-    console.error("Audio player error:", error);
-
-    if (state.songs.length) {
-      state.songs.shift();
-    }
-
-    state.resource = null;
-    startNext(guild.id);
-  });
-
-  return state;
-}
-
-// ================= GIVEAWAYS =================
-
-async function endGiveaway(messageId) {
-  const data = giveaways.get(messageId);
-
-  if (!data) return;
-
-  try {
-    const channel = await client.channels.fetch(data.channelId);
-    const message = await channel.messages.fetch(messageId);
-
-    const reaction = message.reactions.cache.get("🎉");
-
-    const users = reaction
-      ? await reaction.users.fetch()
-      : new Map();
-
-    const pool = [...users.filter(u => !u.bot).values()];
-    const winners = [];
-
-    while (winners.length < data.winners && pool.length) {
-      const index = Math.floor(Math.random() * pool.length);
-      winners.push(pool.splice(index, 1)[0]);
-    }
-
-    endedGiveaways.set(messageId, data);
-    giveaways.delete(messageId);
-
-    await channel.send(
-      winners.length
-        ? `🎉 الفائزون: ${winners.map(u => `<@${u.id}>`).join(" ")}\nالجائزة: **${data.prize}**`
-        : "انتهى السحب ولم يوجد مشاركون."
-    );
-  } catch (error) {
-    console.error("Giveaway end error:", error);
-  }
-    }
-
-// ================= READY =================
-
-client.once("ready", () => {
-  console.log(`M7 ONLINE: ${client.user.tag}`);
-});
-
-client.on("error", error => {
-  console.error("Discord client error:", error);
-});
-
-// ================= MEMBERS =================
-
-client.on("guildMemberAdd", async member => {
-  if (AUTO_ROLE_ID) {
-    const role = await member.guild.roles.fetch(AUTO_ROLE_ID).catch(() => null);
-
-    if (role) {
-      await member.roles.add(role).catch(console.error);
-    }
-  }
-
-  if (WELCOME_CHANNEL_ID) {
-    const channel = await member.guild.channels.fetch(WELCOME_CHANNEL_ID).catch(() => null);
-
-    if (channel?.isTextBased()) {
-      await channel.send(
-        `👋 أهلاً ${member} في **${member.guild.name}**!`
-      ).catch(() => {});
-    }
-  }
-
-  await sendLog(
-    member.guild,
-    `📥 دخل ${member.user.tag} إلى السيرفر.`
+  await rest.put(
+    Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID),
+    { body: commands }
   );
-});
 
-client.on("guildMemberRemove", member => {
-  sendLog(
-    member.guild,
-    `📤 غادر ${member.user.tag} السيرفر.`
-  );
-});
-
-// ================= PROTECTION =================
-
-client.on("messageCreate", async message => {
-  if (!protectionEnabled || !message.guild || message.author.bot || !message.member) {
-    return;
-  }
-
-  const key = `${message.guild.id}:${message.author.id}`;
-  const now = Date.now();
-
-  const recent = (spamTracker.get(key) || [])
-    .filter(t => now - t < 7000);
-
-  recent.push(now);
-  spamTracker.set(key, recent);
-
-  if (
-    recent.length >= 6 &&
-    !message.member.permissions.has(P.ManageMessages)
-  ) {
-    await message.member.timeout(
-      60000,
-      "M7 anti-spam"
-    ).catch(() => {});
-
-    await message.channel.send(
-      `⚠️ تم إسكات ${message.author} دقيقة بسبب الرسائل المتكررة.`
-    ).catch(() => {});
-
-    spamTracker.delete(key);
-    return;
-  }
-
-  const invite =
-    /(discord\.gg\/|discord(?:app)?\.com\/invite\/)/i.test(message.content);
-
-  if (
-    invite &&
-    !message.member.permissions.has(P.ManageMessages)
-  ) {
-    await message.delete().catch(() => {});
-  }
-});
-
-// ================= PERMISSIONS =================
-
-async function requirePermission(interaction, permission) {
-  if (!interaction.memberPermissions?.has(permission)) {
-    await interaction.reply({
-      content: "❌ لا تملك الصلاحية المطلوبة.",
-      ephemeral: true
-    });
-
-    return false;
-  }
-
-  return true;
+  console.log("M7 commands registered");
 }
 
-// ================= INTERACTIONS =================
+client.once("ready", async () => {
+  console.log(`${client.user.tag} is online`);
+  try {
+    await registerCommands();
+  } catch (error) {
+    console.error("Command registration failed:", error);
+  }
+});
+
+// ===============================
+// M7 - MODERATION SYSTEM
+// ===============================
 
 client.on("interactionCreate", async interaction => {
+  if (!interaction.isChatInputCommand()) return;
+
+  const { commandName } = interaction;
+
   try {
-    // أزرار التذاكر
-    if (interaction.isButton()) {
-      if (interaction.customId === "open_ticket") {
-        const existing = interaction.guild.channels.cache.find(
-          c => c.topic === `ticket-owner:${interaction.user.id}`
-        );
-
-        if (existing) {
-          return interaction.reply({
-            content: `لديك تذكرة مفتوحة: ${existing}`,
-            ephemeral: true
-          });
-        }
-
-        const overwrites = [
-          {
-            id: interaction.guild.roles.everyone.id,
-            deny: [P.ViewChannel]
-          },
-          {
-            id: interaction.user.id,
-            allow: [
-              P.ViewChannel,
-              P.SendMessages,
-              P.ReadMessageHistory
-            ]
-          },
-          {
-            id: client.user.id,
-            allow: [
-              P.ViewChannel,
-              P.SendMessages,
-              P.ReadMessageHistory,
-              P.ManageChannels
-            ]
-          }
-        ];
-
-        if (STAFF_ROLE_ID) {
-          overwrites.push({
-            id: STAFF_ROLE_ID,
-            allow: [
-              P.ViewChannel,
-              P.SendMessages,
-              P.ReadMessageHistory
-            ]
-          });
-        }
-
-        const channel = await interaction.guild.channels.create({
-          name: `ticket-${interaction.user.username}`
-            .toLowerCase()
-            .replace(/[^a-z0-9-]/g, "")
-            .slice(0, 85) || `ticket-${interaction.user.id}`,
-          type: ChannelType.GuildText,
-          topic: `ticket-owner:${interaction.user.id}`,
-          permissionOverwrites: overwrites
-        });
-
-        const row = new ActionRowBuilder().addComponents(
-          new ButtonBuilder()
-            .setCustomId("close_ticket")
-            .setLabel("إغلاق التذكرة")
-            .setStyle(ButtonStyle.Danger)
-        );
-
-        await channel.send({
-          content: `أهلاً ${interaction.user}، اكتب طلبك هنا.`,
-          components: [row]
-        });
-
-        return interaction.reply({
-          content: `✅ تم فتح التذكرة: ${channel}`,
-          ephemeral: true
-        });
-      }
-
-      if (interaction.customId === "close_ticket") {
-        const ownerId = interaction.channel.topic?.replace(
-          "ticket-owner:",
-          ""
-        );
-
-        const allowed =
-          ownerId === interaction.user.id ||
-          interaction.memberPermissions?.has(P.ManageChannels);
-
-        if (!allowed) {
-          return interaction.reply({
-            content: "❌ لا يمكنك إغلاق هذه التذكرة.",
-            ephemeral: true
-          });
-        }
-
-        await interaction.reply(
-          "🔒 سيتم حذف التذكرة بعد 5 ثوانٍ."
-        );
-
-        setTimeout(() => {
-          interaction.channel.delete().catch(() => {});
-        }, 5000);
-
-        return;
-      }
-    }
-
-    if (!interaction.isChatInputCommand()) return;
-
-    const name = interaction.commandName;
-    const guild = interaction.guild;
-    const guildId = interaction.guildId;
-
-    if (name === "ping") {
-      return interaction.reply(`🏓 ${client.ws.ping}ms`);
-    }
-
-    if (name === "help") {
-      const embed = new EmbedBuilder()
-        .setTitle("M7 | الأوامر")
-        .setColor(0x5865F2)
-        .setDescription(
-          "**الإدارة:** `/ban` `/kick` `/timeout` `/untimeout` `/clear` `/lock` `/unlock`\n" +
-          "**التذاكر:** `/ticket-panel` `/close-ticket`\n" +
-          "**السحب:** `/giveaway` `/reroll`\n" +
-          "**الموسيقى:** `/play` `/pause` `/resume` `/skip` `/stop` `/queue` `/volume` `/leave`\n" +
-          "**الإعدادات:** `/set-welcome` `/set-logs` `/set-autorole` `/protection`"
-        );
-
-      return interaction.reply({ embeds: [embed] });
-    }
-
-    // إعدادات السيرفر
-    if (name === "set-welcome") {
-      if (!await requirePermission(interaction, P.ManageGuild)) return;
-
-      WELCOME_CHANNEL_ID = interaction.options.getChannel("channel").id;
-
-      return interaction.reply(
-        "✅ تم تحديد قناة الترحيب. الإعداد مؤقت ويُعاد ضبطه عند إعادة تشغيل البوت."
-      );
-    }
-
-    if (name === "set-logs") {
-      if (!await requirePermission(interaction, P.ManageGuild)) return;
-
-      LOG_CHANNEL_ID = interaction.options.getChannel("channel").id;
-
-      return interaction.reply(
-        "✅ تم تحديد قناة السجلات. الإعداد مؤقت ويُعاد ضبطه عند إعادة تشغيل البوت."
-      );
-    }
-
-    if (name === "set-autorole") {
-      if (!await requirePermission(interaction, P.ManageGuild)) return;
-
-      AUTO_ROLE_ID = interaction.options.getRole("role").id;
-
-      return interaction.reply(
-        "✅ تم تحديد الرتبة التلقائية. الإعداد مؤقت ويُعاد ضبطه عند إعادة تشغيل البوت."
-      );
-    }
-
-    if (name === "protection") {
-      if (!await requirePermission(interaction, P.ManageGuild)) return;
-
-      protectionEnabled = interaction.options.getBoolean("enabled");
-
-      return interaction.reply(
-        protectionEnabled
-          ? "🛡️ تم تشغيل الحماية."
-          : "⚠️ تم إيقاف الحماية."
-      );
-    }
-
-    // لوحة التذاكر
-    if (name === "ticket-panel") {
-      if (!await requirePermission(interaction, P.ManageChannels)) return;
-
-      const row = new ActionRowBuilder().addComponents(
-        new ButtonBuilder()
-          .setCustomId("open_ticket")
-          .setLabel("فتح تذكرة")
-          .setEmoji("🎫")
-          .setStyle(ButtonStyle.Success)
-      );
-
-      await interaction.channel.send({
-        embeds: [
-          new EmbedBuilder()
-            .setTitle("🎫 الدعم الفني")
-            .setDescription("اضغط الزر لفتح تذكرة مع الإدارة.")
-            .setColor(0x5865F2)
-        ],
-        components: [row]
-      });
-
+    if (commandName === "ping") {
       return interaction.reply({
-        content: "✅ تم إنشاء لوحة التذاكر.",
+        content: `🏓 Pong! ${client.ws.ping}ms`,
         ephemeral: true
       });
     }
 
-    if (name === "close-ticket") {
-      const ownerId = interaction.channel.topic?.replace(
-        "ticket-owner:",
-        ""
-      );
-
-      if (
-        ownerId !== interaction.user.id &&
-        !interaction.memberPermissions?.has(P.ManageChannels)
-      ) {
+    if (commandName === "ban") {
+      if (!interaction.memberPermissions.has(PermissionFlagsBits.BanMembers)) {
         return interaction.reply({
-          content: "❌ لا يمكنك إغلاق هذه التذكرة.",
+          content: "❌ ما عندك صلاحية حظر الأعضاء.",
           ephemeral: true
         });
       }
 
-      await interaction.reply(
-        "🔒 سيتم حذف التذكرة بعد 5 ثوانٍ."
-      );
+      const user = interaction.options.getUser("user");
+      const reason = interaction.options.getString("reason") || "No reason";
 
-      setTimeout(() => {
-        interaction.channel.delete().catch(() => {});
-      }, 5000);
+      const member = await interaction.guild.members.fetch(user.id).catch(() => null);
 
-      return;
+      if (member && !member.bannable) {
+        return interaction.reply({
+          content: "❌ لا أستطيع حظر هذا العضو. تحقق من صلاحيات البوت وترتيب الرتب.",
+          ephemeral: true
+        });
+      }
+
+      await interaction.guild.members.ban(user.id, { reason });
+
+      return interaction.reply({
+        content: `🔨 تم حظر **${user.tag}**\nالسبب: ${reason}`
+      });
     }
 
-    // السحوبات
-    if (name === "giveaway") {
-      if (!await requirePermission(interaction, P.ManageGuild)) return;
+    if (commandName === "kick") {
+      if (!interaction.memberPermissions.has(PermissionFlagsBits.KickMembers)) {
+        return interaction.reply({
+          content: "❌ ما عندك صلاحية طرد الأعضاء.",
+          ephemeral: true
+        });
+      }
 
-      const prize = interaction.options.getString("prize");
+      const user = interaction.options.getUser("user");
+      const reason = interaction.options.getString("reason") || "No reason";
+
+      const member = await interaction.guild.members.fetch(user.id).catch(() => null);
+
+      if (!member || !member.kickable) {
+        return interaction.reply({
+          content: "❌ لا أستطيع طرد هذا العضو.",
+          ephemeral: true
+        });
+      }
+
+      await member.kick(reason);
+
+      return interaction.reply({
+        content: `👢 تم طرد **${user.tag}**\nالسبب: ${reason}`
+      });
+    }
+
+    if (commandName === "timeout") {
+      if (!interaction.memberPermissions.has(PermissionFlagsBits.ModerateMembers)) {
+        return interaction.reply({
+          content: "❌ ما عندك صلاحية إعطاء تايم أوت.",
+          ephemeral: true
+        });
+      }
+
+      const user = interaction.options.getUser("user");
       const minutes = interaction.options.getInteger("minutes");
-      const winnersCount = interaction.options.getInteger("winners");
 
-      const msg = await interaction.channel.send({
-        embeds: [
-          new EmbedBuilder()
-            .setTitle("🎉 سحب M7")
-            .setDescription(
-              `الجائزة: **${prize}**\n` +
-              `الفائزون: **${winnersCount}**\n` +
-              `المدة: **${minutes} دقيقة**\n\n` +
-              "اضغط 🎉 للمشاركة."
-            )
-            .setColor(0xF1C40F)
-        ]
-      });
+      const member = await interaction.guild.members.fetch(user.id).catch(() => null);
 
-      await msg.react("🎉");
+      if (!member || !member.moderatable) {
+        return interaction.reply({
+          content: "❌ لا أستطيع إعطاء هذا العضو تايم أوت.",
+          ephemeral: true
+        });
+      }
 
-      giveaways.set(msg.id, {
-        channelId: interaction.channelId,
-        prize,
-        winners: winnersCount
-      });
-
-      setTimeout(
-        () => endGiveaway(msg.id),
-        minutes * 60000
-      );
+      await member.timeout(minutes * 60 * 1000, "M7 moderation");
 
       return interaction.reply({
-        content: "✅ تم إنشاء السحب.",
-        ephemeral: true
+        content: `⏳ تم إعطاء ${user} تايم أوت لمدة **${minutes} دقيقة**.`
       });
     }
 
-    if (name === "reroll") {
-      if (!await requirePermission(interaction, P.ManageGuild)) return;
-
-      const id = interaction.options.getString("message_id");
-      const data = endedGiveaways.get(id);
-
-      if (!data) {
+    if (commandName === "clear") {
+      if (!interaction.memberPermissions.has(PermissionFlagsBits.ManageMessages)) {
         return interaction.reply({
-          content: "❌ السحب غير موجود في ذاكرة التشغيل الحالية.",
+          content: "❌ ما عندك صلاحية حذف الرسائل.",
           ephemeral: true
         });
       }
 
-      const channel = await client.channels.fetch(data.channelId);
-      const msg = await channel.messages.fetch(id);
-      const reaction = msg.reactions.cache.get("🎉");
-
-      const users = reaction
-        ? await reaction.users.fetch()
-        : new Map();
-
-      const pool = [...users.filter(u => !u.bot).values()];
-
-      if (!pool.length) {
-        return interaction.reply({
-          content: "لا يوجد مشاركون.",
-          ephemeral: true
-        });
-      }
-
-      const winner = pool[Math.floor(Math.random() * pool.length)];
-
-      return interaction.reply(`🎉 الفائز الجديد: ${winner}`);
-    }
-
-    // ================= MUSIC COMMANDS =================
-
-    if (
-      ["play", "pause", "resume", "skip", "stop", "queue", "volume", "leave"]
-        .includes(name)
-    ) {
-      const state = musicQueues.get(guildId);
-
-      if (name === "play") {
-        const member = await guild.members.fetch(interaction.user.id);
-        const voice = member.voice.channel;
-
-        if (!voice) {
-          return interaction.reply({
-            content: "❌ ادخل روم صوتي أولاً.",
-            ephemeral: true
-          });
-        }
-
-        if (state && state.voiceChannel.id !== voice.id) {
-          return interaction.reply({
-            content: "❌ البوت مشغول في روم صوتي آخر.",
-            ephemeral: true
-          });
-        }
-
-        await interaction.deferReply();
-
-        let current = state;
-
-        if (!current) {
-          current = createMusicState(
-            guild,
-            voice,
-            interaction.channel
-          );
-
-          try {
-            await entersState(
-              current.connection,
-              VoiceConnectionStatus.Ready,
-              20000
-            );
-          } catch (error) {
-            console.error("Voice connection error:", error);
-
-            current.connection.destroy();
-            musicQueues.delete(guildId);
-
-            return interaction.editReply(
-              "❌ تعذر الاتصال بالروم الصوتي. تحقق من صلاحيات Connect وSpeak."
-            );
-          }
-        }
-
-        const song = await getSong(
-          interaction.options.getString("song")
-        );
-
-        if (!song) {
-          return interaction.editReply(
-            "❌ لم أجد الأغنية أو تعذر قراءة الرابط."
-          );
-        }
-
-        current.songs.push(song);
-
-        await interaction.editReply(
-          `✅ أُضيفت إلى القائمة: **${song.title}**`
-        );
-
-        if (
-          current.songs.length === 1 &&
-          current.player.state.status !== AudioPlayerStatus.Playing
-        ) {
-          await startNext(guildId);
-        }
-
-        return;
-      }
-
-      if (!state) {
-        return interaction.reply({
-          content: "❌ لا توجد قائمة تشغيل حالياً.",
-          ephemeral: true
-        });
-      }
-
-      if (name === "pause") {
-        if (state.player.pause()) {
-          return interaction.reply("⏸️ تم إيقاف الأغنية مؤقتاً.");
-        }
-
-        return interaction.reply({
-          content: "لا توجد أغنية تعمل حالياً.",
-          ephemeral: true
-        });
-      }
-
-      if (name === "resume") {
-        if (state.player.unpause()) {
-          return interaction.reply("▶️ تم استكمال الأغنية.");
-        }
-
-        return interaction.reply({
-          content: "لا توجد أغنية متوقفة مؤقتاً.",
-          ephemeral: true
-        });
-      }
-
-      if (name === "skip") {
-        if (!state.songs.length) {
-          return interaction.reply({
-            content: "القائمة فارغة.",
-            ephemeral: true
-          });
-        }
-
-        state.player.stop(true);
-
-        return interaction.reply("⏭️ تم تخطي الأغنية.");
-      }
-
-      if (name === "stop") {
-        state.songs = [];
-        state.player.stop(true);
-        state.resource = null;
-
-        return interaction.reply(
-          "⏹️ تم إيقاف التشغيل ومسح القائمة."
-        );
-      }
-
-      if (name === "queue") {
-        const list = state.songs
-          .slice(0, 15)
-          .map((s, i) => `${i + 1}. ${s.title}`)
-          .join("\n");
-
-        return interaction.reply(
-          list ? `🎶 **قائمة التشغيل:**\n${list}` : "القائمة فارغة."
-        );
-      }
-
-      if (name === "volume") {
-        const amount = interaction.options.getInteger("amount");
-
-        state.volume = amount / 100;
-
-        if (state.resource?.volume) {
-          state.resource.volume.setVolume(state.volume);
-        }
-
-        return interaction.reply(
-          `🔊 تم ضبط الصوت على ${amount}%.`
-        );
-      }
-
-      if (name === "leave") {
-        state.songs = [];
-        state.player.stop(true);
-        state.connection.destroy();
-        musicQueues.delete(guildId);
-
-        return interaction.reply("👋 غادرت الروم الصوتي.");
-      }
-    }
-
-    // ================= MODERATION =================
-
-    const permissionMap = {
-      ban: P.BanMembers,
-      kick: P.KickMembers,
-      timeout: P.ModerateMembers,
-      untimeout: P.ModerateMembers,
-      clear: P.ManageMessages,
-      lock: P.ManageChannels,
-      unlock: P.ManageChannels
-    };
-
-    if (
-      permissionMap[name] &&
-      !await requirePermission(interaction, permissionMap[name])
-    ) {
-      return;
-    }
-
-    if (["ban", "kick", "timeout", "untimeout"].includes(name)) {
-      const user = interaction.options.getUser("member");
-
-      const member = await guild.members.fetch(user.id).catch(() => null);
-
-      if (!member) {
-        return interaction.reply({
-          content: "❌ العضو غير موجود.",
-          ephemeral: true
-        });
-      }
-
-      if (
-        member.id === interaction.user.id ||
-        member.id === client.user.id
-      ) {
-        return interaction.reply({
-          content: "❌ لا يمكنك اختيار نفسك أو البوت.",
-          ephemeral: true
-        });
-      }
-
-      if (name === "ban") {
-        if (!member.bannable) {
-          return interaction.reply({
-            content: "❌ لا أستطيع حظر هذا العضو بسبب ترتيب الرتب.",
-            ephemeral: true
-          });
-        }
-
-        await member.ban({
-          reason: interaction.options.getString("reason") || "M7 moderation"
-        });
-
-        return interaction.reply(`🔨 تم حظر ${user.tag}.`);
-      }
-
-      if (name === "kick") {
-        if (!member.kickable) {
-          return interaction.reply({
-            content: "❌ لا أستطيع طرد هذا العضو بسبب ترتيب الرتب.",
-            ephemeral: true
-          });
-        }
-
-        await member.kick(
-          interaction.options.getString("reason") || "M7 moderation"
-        );
-
-        return interaction.reply(`👢 تم طرد ${user.tag}.`);
-      }
-
-      if (name === "timeout") {
-        if (!member.moderatable) {
-          return interaction.reply({
-            content: "❌ لا أستطيع إسكات هذا العضو.",
-            ephemeral: true
-          });
-        }
-
-        await member.timeout(
-          interaction.options.getInteger("minutes") * 60000,
-          "M7 moderation"
-        );
-
-        return interaction.reply(`🔇 تم إسكات ${user.tag}.`);
-      }
-
-      if (name === "untimeout") {
-        if (!member.moderatable) {
-          return interaction.reply({
-            content: "❌ لا أستطيع تعديل هذا العضو.",
-            ephemeral: true
-          });
-        }
-
-        await member.timeout(null, "M7 untimeout");
-
-        return interaction.reply(`🔊 تم فك الإسكات عن ${user.tag}.`);
-      }
-    }
-
-    if (name === "clear") {
       const amount = interaction.options.getInteger("amount");
 
-      const deleted = await interaction.channel.bulkDelete(
-        amount,
-        true
-      );
+      if (!interaction.channel || !interaction.channel.isTextBased()) {
+        return interaction.reply({
+          content: "❌ هذا الأمر يعمل داخل القنوات النصية فقط.",
+          ephemeral: true
+        });
+      }
+
+      const deleted = await interaction.channel.bulkDelete(amount, true);
 
       return interaction.reply({
         content: `🧹 تم حذف ${deleted.size} رسالة.`,
@@ -1084,74 +330,773 @@ client.on("interactionCreate", async interaction => {
       });
     }
 
-    if (name === "lock" || name === "unlock") {
-      const everyone = guild.roles.everyone;
+    if (commandName === "lock") {
+      if (!interaction.memberPermissions.has(PermissionFlagsBits.ManageChannels)) {
+        return interaction.reply({
+          content: "❌ ما عندك صلاحية قفل القنوات.",
+          ephemeral: true
+        });
+      }
 
       await interaction.channel.permissionOverwrites.edit(
-        everyone,
-        {
-          SendMessages: name === "unlock" ? null : false
-        }
+        interaction.guild.roles.everyone,
+        { SendMessages: false }
       );
 
-      return interaction.reply(
-        name === "lock"
-          ? "🔒 تم قفل القناة."
-          : "🔓 تم فتح القناة."
-      );
+      return interaction.reply("🔒 تم قفل القناة.");
     }
 
-    return interaction.reply({
-      content: "❌ أمر غير معروف.",
-      ephemeral: true
-    });
+    if (commandName === "unlock") {
+      if (!interaction.memberPermissions.has(PermissionFlagsBits.ManageChannels)) {
+        return interaction.reply({
+          content: "❌ ما عندك صلاحية فتح القنوات.",
+          ephemeral: true
+        });
+      }
+
+      await interaction.channel.permissionOverwrites.edit(
+        interaction.guild.roles.everyone,
+        { SendMessages: null }
+      );
+
+      return interaction.reply("🔓 تم فتح القناة.");
+    }
 
   } catch (error) {
-    console.error("Interaction error:", error);
+    console.error("M7 command error:", error);
 
-    const message =
-      "❌ حدث خطأ أثناء تنفيذ الأمر. راجع سجلات الاستضافة.";
+    const message = {
+      content: "❌ حدث خطأ أثناء تنفيذ الأمر.",
+      ephemeral: true
+    };
 
-    if (interaction.deferred || interaction.replied) {
-      await interaction.followUp({
-        content: message,
-        ephemeral: true
-      }).catch(() => {});
+    if (interaction.replied || interaction.deferred) {
+      await interaction.followUp(message).catch(() => {});
     } else {
-      await interaction.reply({
-        content: message,
-        ephemeral: true
-      }).catch(() => {});
+      await interaction.reply(message).catch(() => {});
     }
   }
 });
 
-process.on("unhandledRejection", error => {
-  console.error("Unhandled rejection:", error);
-});
+// ===============================
+// M7 - TICKET SYSTEM
+// ===============================
 
-process.on("uncaughtException", error => {
-  console.error("Uncaught exception:", error);
-});
+client.on("interactionCreate", async interaction => {
+  if (!interaction.isChatInputCommand()) return;
 
-// ================= START BOT =================
-
-(async () => {
   try {
-    console.log("Registering M7 slash commands...");
+    if (interaction.commandName === "ticket") {
+      const guild = interaction.guild;
+      const existing = guild.channels.cache.find(
+        channel =>
+          channel.name === `ticket-${interaction.user.id}` &&
+          channel.type === ChannelType.GuildText
+      );
 
-    await rest.put(
-      Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID),
-      { body: commands }
+      if (existing) {
+        return interaction.reply({
+          content: `🎫 عندك تذكرة مفتوحة بالفعل: ${existing}`,
+          ephemeral: true
+        });
+      }
+
+      const channel = await guild.channels.create({
+        name: `ticket-${interaction.user.id}`,
+        type: ChannelType.GuildText,
+        permissionOverwrites: [
+          {
+            id: guild.roles.everyone.id,
+            deny: [PermissionFlagsBits.ViewChannel]
+          },
+          {
+            id: interaction.user.id,
+            allow: [
+              PermissionFlagsBits.ViewChannel,
+              PermissionFlagsBits.SendMessages,
+              PermissionFlagsBits.ReadMessageHistory
+            ]
+          },
+          {
+            id: client.user.id,
+            allow: [
+              PermissionFlagsBits.ViewChannel,
+              PermissionFlagsBits.SendMessages,
+              PermissionFlagsBits.ManageChannels,
+              PermissionFlagsBits.ReadMessageHistory
+            ]
+          }
+        ]
+      });
+
+      const embed = new EmbedBuilder()
+        .setColor(0x5865F2)
+        .setTitle("🎫 M7 Support")
+        .setDescription(
+          `أهلاً ${interaction.user}\n\nاكتب مشكلتك وسيقوم فريق الإدارة بمساعدتك.\n\nاضغط زر إغلاق التذكرة عند الانتهاء.`
+        )
+        .setFooter({ text: "M7 Support System" });
+
+      const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId("m7_ticket_close")
+          .setLabel("إغلاق التذكرة")
+          .setEmoji("🔒")
+          .setStyle(ButtonStyle.Danger)
+      );
+
+      await channel.send({
+        content: `${interaction.user}`,
+        embeds: [embed],
+        components: [row]
+      });
+
+      return interaction.reply({
+        content: `✅ تم إنشاء تذكرتك: ${channel}`,
+        ephemeral: true
+      });
+    }
+
+    if (interaction.commandName === "close") {
+      if (!interaction.channel.name.startsWith("ticket-")) {
+        return interaction.reply({
+          content: "❌ هذا الأمر يعمل داخل التذاكر فقط.",
+          ephemeral: true
+        });
+      }
+
+      if (
+        !interaction.memberPermissions.has(PermissionFlagsBits.ManageChannels) &&
+        interaction.channel.name !== `ticket-${interaction.user.id}`
+      ) {
+        return interaction.reply({
+          content: "❌ ليس لديك صلاحية إغلاق هذه التذكرة.",
+          ephemeral: true
+        });
+      }
+
+      await interaction.reply("🔒 سيتم إغلاق التذكرة خلال 5 ثوانٍ.");
+
+      setTimeout(() => {
+        interaction.channel.delete().catch(console.error);
+      }, 5000);
+    }
+
+  } catch (error) {
+    console.error("M7 ticket error:", error);
+
+    const response = {
+      content: "❌ حدث خطأ في نظام التذاكر.",
+      ephemeral: true
+    };
+
+    if (interaction.replied || interaction.deferred) {
+      await interaction.followUp(response).catch(() => {});
+    } else {
+      await interaction.reply(response).catch(() => {});
+    }
+  }
+});
+
+client.on("interactionCreate", async interaction => {
+  if (!interaction.isButton()) return;
+
+  if (interaction.customId === "m7_ticket_close") {
+    if (
+      !interaction.memberPermissions.has(PermissionFlagsBits.ManageChannels) &&
+      interaction.channel.name !== `ticket-${interaction.user.id}`
+    ) {
+      return interaction.reply({
+        content: "❌ لا يمكنك إغلاق هذه التذكرة.",
+        ephemeral: true
+      });
+    }
+
+    await interaction.reply("🔒 سيتم إغلاق التذكرة خلال 5 ثوانٍ.");
+
+    setTimeout(() => {
+      interaction.channel.delete().catch(console.error);
+    }, 5000);
+  }
+});
+
+// ===============================
+// M7 - GIVEAWAY SYSTEM
+// ===============================
+
+client.on("interactionCreate", async interaction => {
+  if (!interaction.isChatInputCommand()) return;
+  if (interaction.commandName !== "giveaway") return;
+
+  try {
+    if (!interaction.memberPermissions.has(PermissionFlagsBits.ManageGuild)) {
+      return interaction.reply({
+        content: "❌ تحتاج صلاحية Manage Server لإنشاء سحب.",
+        ephemeral: true
+      });
+    }
+
+    const prize = interaction.options.getString("prize");
+    const minutes = interaction.options.getInteger("minutes");
+    const winnerCount = interaction.options.getInteger("winners");
+
+    await interaction.deferReply({ ephemeral: true });
+
+    const embed = new EmbedBuilder()
+      .setColor(0xF1C40F)
+      .setTitle("🎉 M7 GIVEAWAY")
+      .setDescription(
+        `**الجائزة:** ${prize}\n` +
+        `**عدد الفائزين:** ${winnerCount}\n` +
+        `**ينتهي بعد:** ${minutes} دقيقة\n\n` +
+        "اضغط الزر للمشاركة!"
+      )
+      .setFooter({ text: "M7 Giveaway System" })
+      .setTimestamp(Date.now() + minutes * 60 * 1000);
+
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId("m7_giveaway_join")
+        .setLabel("شارك بالسحب")
+        .setEmoji("🎉")
+        .setStyle(ButtonStyle.Success)
     );
 
-    console.log("M7 commands registered.");
+    const message = await interaction.channel.send({
+      embeds: [embed],
+      components: [row]
+    });
 
-    await client.login(TOKEN);
+    giveaways.set(message.id, {
+      prize,
+      winnerCount,
+      participants: new Set(),
+      ended: false
+    });
+
+    await interaction.editReply("✅ تم إنشاء السحب بنجاح!");
+
+    setTimeout(async () => {
+      const data = giveaways.get(message.id);
+      if (!data || data.ended) return;
+
+      data.ended = true;
+
+      const participants = [...data.participants];
+      const winners = [];
+
+      while (participants.length > 0 && winners.length < data.winnerCount) {
+        const index = Math.floor(Math.random() * participants.length);
+        winners.push(participants.splice(index, 1)[0]);
+      }
+
+      const endedEmbed = EmbedBuilder.from(embed)
+        .setColor(0x95A5A6)
+        .setTitle("🎊 انتهى السحب!")
+        .setDescription(
+          `**الجائزة:** ${data.prize}\n` +
+          (winners.length
+            ? `**الفائزون:** ${winners.map(id => `<@${id}>`).join(", ")}`
+            : "لم يشارك أحد في السحب.")
+        );
+
+      await message.edit({
+        embeds: [endedEmbed],
+        components: []
+      }).catch(console.error);
+
+      if (winners.length) {
+        await interaction.channel.send(
+          `🎉 مبروك للفائزين: ${winners.map(id => `<@${id}>`).join(", ")}`
+        );
+      }
+
+    }, minutes * 60 * 1000);
 
   } catch (error) {
-    console.error("Startup error:", error);
-    process.exitCode = 1;
+    console.error("Giveaway error:", error);
+
+    const response = {
+      content: "❌ حدث خطأ أثناء إنشاء السحب.",
+      ephemeral: true
+    };
+
+    if (interaction.deferred || interaction.replied) {
+      await interaction.followUp(response).catch(() => {});
+    } else {
+      await interaction.reply(response).catch(() => {});
+    }
   }
-})();
-          
+});
+
+client.on("interactionCreate", async interaction => {
+  if (!interaction.isButton()) return;
+  if (interaction.customId !== "m7_giveaway_join") return;
+
+  const data = giveaways.get(interaction.message.id);
+
+  if (!data || data.ended) {
+    return interaction.reply({
+      content: "❌ هذا السحب انتهى أو لم يعد متاحاً.",
+      ephemeral: true
+    });
+  }
+
+  if (data.participants.has(interaction.user.id)) {
+    return interaction.reply({
+      content: "⚠️ أنت مشارك بالفعل!",
+      ephemeral: true
+    });
+  }
+
+  data.participants.add(interaction.user.id);
+
+  return interaction.reply({
+    content: "🎉 تمت مشاركتك في السحب بنجاح!",
+    ephemeral: true
+  });
+});
+
+// ===============================
+// M7 - ANTI SPAM SYSTEM
+// ===============================
+
+const spamTracker = new Map();
+
+client.on("messageCreate", async message => {
+  if (!message.guild || message.author.bot) return;
+
+  try {
+    const key = `${message.guild.id}-${message.author.id}`;
+    const now = Date.now();
+
+    const record = spamTracker.get(key) || {
+      messages: [],
+      lastMessage: ""
+    };
+
+    record.messages = record.messages.filter(
+      timestamp => now - timestamp < 6000
+    );
+
+    record.messages.push(now);
+
+    const repeated = record.lastMessage === message.content &&
+      message.content.length > 0;
+
+    record.lastMessage = message.content;
+    spamTracker.set(key, record);
+
+    const hasLink = /(https?:\/\/|discord\.gg\/)/i.test(message.content);
+
+    if (record.messages.length >= 6 || repeated) {
+      if (
+        message.member &&
+        message.member.permissions.has(PermissionFlagsBits.ManageMessages)
+      ) return;
+
+      await message.delete().catch(() => {});
+
+      if (message.member?.moderatable) {
+        await message.member.timeout(
+          30 * 1000,
+          "M7 Anti-Spam"
+        ).catch(() => {});
+      }
+
+      const warning = await message.channel.send(
+        `⚠️ ${message.author} تم رصد رسائل متكررة أو سبام.`
+      ).catch(() => null);
+
+      if (warning) {
+        setTimeout(() => warning.delete().catch(() => {}), 5000);
+      }
+
+      record.messages = [];
+      spamTracker.set(key, record);
+      return;
+    }
+
+    if (hasLink && !message.member?.permissions.has(PermissionFlagsBits.ManageMessages)) {
+      await message.delete().catch(() => {});
+
+      return message.channel.send({
+        content: `🚫 ${message.author} الروابط غير مسموحة هنا.`
+      }).then(warning => {
+        setTimeout(() => warning.delete().catch(() => {}), 5000);
+      }).catch(() => {});
+    }
+
+  } catch (error) {
+    console.error("M7 Anti-Spam error:", error);
+  }
+});
+
+// ===============================
+// M7 - ANTI NUKE MONITOR
+// ===============================
+
+const nukeTracker = new Map();
+
+async function monitorNuke(guild, action, description) {
+  try {
+    await new Promise(resolve => setTimeout(resolve, 1200));
+
+    const logs = await guild.fetchAuditLogs({
+      type: action,
+      limit: 1
+    });
+
+    const entry = logs.entries.first();
+    if (!entry || !entry.executor) return;
+
+    const actor = entry.executor;
+    if (actor.id === client.user.id || actor.id === guild.ownerId) return;
+
+    const key = `${guild.id}-${actor.id}-${action}`;
+    const now = Date.now();
+
+    const data = nukeTracker.get(key) || [];
+    const recent = data.filter(time => now - time < 15000);
+    recent.push(now);
+    nukeTracker.set(key, recent);
+
+    if (recent.length >= 3) {
+      const alert = new EmbedBuilder()
+        .setColor(0xFF0000)
+        .setTitle("🚨 M7 Anti-Nuke Alert")
+        .setDescription(
+          `**العضو:** <@${actor.id}>\n` +
+          `**النشاط:** ${description}\n` +
+          `**العمليات خلال 15 ثانية:** ${recent.length}\n\n` +
+          "⚠️ يرجى مراجعة سجل التدقيق والتحقق من العضو."
+        )
+        .setTimestamp();
+
+      const channel = guild.systemChannel;
+
+      if (channel && channel.permissionsFor(client.user).has(
+        PermissionFlagsBits.SendMessages
+      )) {
+        await channel.send({ embeds: [alert] });
+      }
+
+      console.warn(
+        `[M7 Anti-Nuke] ${actor.tag} - ${description} - ${recent.length}`
+      );
+
+      nukeTracker.set(key, []);
+    }
+  } catch (error) {
+    console.error("M7 Anti-Nuke error:", error);
+  }
+}
+
+client.on("channelDelete", channel => {
+  monitorNuke(
+    channel.guild,
+    AuditLogEvent.ChannelDelete,
+    "حذف قنوات"
+  );
+});
+
+client.on("roleDelete", role => {
+  monitorNuke(
+    role.guild,
+    AuditLogEvent.RoleDelete,
+    "حذف رتب"
+  );
+});
+
+client.on("guildBanAdd", ban => {
+  monitorNuke(
+    ban.guild,
+    AuditLogEvent.MemberBanAdd,
+    "حظر أعضاء"
+  );
+});
+
+// ===============================
+// M7 - MUSIC SYSTEM
+// ===============================
+
+async function playNext(guildId, textChannel) {
+  const state = musicStates.get(guildId);
+  if (!state) return;
+
+  const song = state.queue.shift();
+
+  if (!song) {
+    state.player.stop();
+    return;
+  }
+
+  try {
+    const stream = await play.stream(song.url, {
+      discordPlayerCompatibility: true
+    });
+
+    const resource = createAudioResource(stream.stream, {
+      inputType: stream.type,
+      inlineVolume: true
+    });
+
+    resource.volume.setVolume(state.volume);
+    state.resource = resource;
+    state.current = song;
+
+    state.player.play(resource);
+
+    await textChannel.send(`🎶 الآن يعمل: **${song.title}**`);
+  } catch (error) {
+    console.error("M7 Music stream error:", error);
+    await textChannel.send("❌ تعذر تشغيل هذا المقطع.");
+    playNext(guildId, textChannel);
+  }
+}
+
+client.on("interactionCreate", async interaction => {
+  if (!interaction.isChatInputCommand()) return;
+
+  const name = interaction.commandName;
+
+  if (![
+    "play", "pause", "resume", "skip",
+    "stop", "queue", "volume", "leave"
+  ].includes(name)) return;
+
+  try {
+    if (name === "play") {
+      await interaction.deferReply();
+
+      const voiceChannel = interaction.member.voice.channel;
+
+      if (!voiceChannel) {
+        return interaction.editReply("❌ ادخل روم صوتي أولاً.");
+      }
+
+      const query = interaction.options.getString("song");
+
+      let results;
+
+      if (play.yt_validate(query) === "video") {
+        const info = await play.video_basic_info(query);
+        results = [{
+          title: info.video_details.title,
+          url: info.video_details.url
+        }];
+      } else {
+        results = await play.search(query, {
+          limit: 1,
+          source: { youtube: "video" }
+        });
+      }
+
+      if (!results.length) {
+        return interaction.editReply("❌ لم أجد الأغنية.");
+      }
+
+      let state = musicStates.get(interaction.guildId);
+
+      if (!state) {
+        const connection = joinVoiceChannel({
+          channelId: voiceChannel.id,
+          guildId: interaction.guildId,
+          adapterCreator: interaction.guild.voiceAdapterCreator,
+          selfDeaf: true
+        });
+
+        await entersState(
+          connection,
+          VoiceConnectionStatus.Ready,
+          20000
+        );
+
+        const player = createAudioPlayer();
+
+        connection.subscribe(player);
+
+        state = {
+          connection,
+          player,
+          queue: [],
+          current: null,
+          resource: null,
+          volume: 0.5,
+          textChannel: interaction.channel
+        };
+
+        musicStates.set(interaction.guildId, state);
+
+        player.on(AudioPlayerStatus.Idle, () => {
+          playNext(interaction.guildId, state.textChannel);
+        });
+
+        player.on("error", error => {
+          console.error("M7 Audio error:", error);
+          playNext(interaction.guildId, state.textChannel);
+        });
+      }
+
+      state.queue.push(results[0]);
+
+      if (state.player.state.status === AudioPlayerStatus.Idle) {
+        await playNext(interaction.guildId, interaction.channel);
+      }
+
+      return interaction.editReply(
+        `✅ تمت إضافة **${results[0].title}** إلى قائمة التشغيل.`
+      );
+    }
+
+    const state = musicStates.get(interaction.guildId);
+
+    if (!state) {
+      return interaction.reply({
+        content: "❌ لا توجد موسيقى تعمل حالياً.",
+        ephemeral: true
+      });
+    }
+
+    if (name === "pause") {
+      state.player.pause();
+      return interaction.reply("⏸️ تم إيقاف الموسيقى مؤقتاً.");
+    }
+
+    if (name === "resume") {
+      state.player.unpause();
+      return interaction.reply("▶️ تم استئناف الموسيقى.");
+    }
+
+    if (name === "skip") {
+      state.player.stop();
+      return interaction.reply("⏭️ تم تخطي المقطع.");
+    }
+
+    if (name === "stop") {
+      state.queue = [];
+      state.player.stop();
+      return interaction.reply("⏹️ تم إيقاف الموسيقى وإفراغ القائمة.");
+    }
+
+    if (name === "queue") {
+      const songs = state.queue
+        .map((song, index) => `${index + 1}. ${song.title}`)
+        .join("\n");
+
+      return interaction.reply(
+        `🎶 **الأغنية الحالية:** ${state.current?.title || "لا يوجد"}\n\n` +
+        `**القائمة:**\n${songs || "القائمة فارغة."}`
+      );
+    }
+
+    if (name === "volume") {
+      const amount = interaction.options.getInteger("amount");
+
+      state.volume = amount / 100;
+
+      if (state.resource?.volume) {
+        state.resource.volume.setVolume(state.volume);
+      }
+
+      return interaction.reply(`🔊 تم ضبط الصوت على ${amount}%.`);
+    }
+
+    if (name === "leave") {
+      state.queue = [];
+      state.player.stop();
+      state.connection.destroy();
+      musicStates.delete(interaction.guildId);
+
+      return interaction.reply("👋 غادرت الروم الصوتي.");
+    }
+
+  } catch (error) {
+    console.error("M7 Music command error:", error);
+
+    const response = {
+      content: "❌ حدث خطأ في نظام الموسيقى.",
+      ephemeral: true
+    };
+
+    if (interaction.deferred || interaction.replied) {
+      await interaction.followUp(response).catch(() => {});
+    } else {
+      await interaction.reply(response).catch(() => {});
+    }
+  }
+});
+
+ // ===============================
+ // M7 - WELCOME & LOGS
+ // ===============================
+
+const WELCOME_CHANNEL_ID = process.env.WELCOME_CHANNEL_ID;
+const LOG_CHANNEL_ID = process.env.LOG_CHANNEL_ID;
+
+async function sendM7Log(guild, embed) {
+  if (!LOG_CHANNEL_ID) return;
+
+  const channel = await guild.channels
+    .fetch(LOG_CHANNEL_ID)
+    .catch(() => null);
+
+  if (channel && channel.isTextBased()) {
+    await channel.send({ embeds: [embed] }).catch(console.error);
+  }
+}
+
+// ترحيب الأعضاء الجدد
+client.on("guildMemberAdd", async member => {
+  if (!WELCOME_CHANNEL_ID) return;
+
+  const channel = await member.guild.channels
+    .fetch(WELCOME_CHANNEL_ID)
+    .catch(() => null);
+
+  if (!channel || !channel.isTextBased()) return;
+
+  const embed = new EmbedBuilder()
+    .setColor(0x5865F2)
+    .setTitle("👋 Welcome to M7")
+    .setDescription(
+      `أهلاً وسهلاً ${member}!\n\nنورت سيرفر M7 ❤️`
+    )
+    .setThumbnail(member.user.displayAvatarURL())
+    .setTimestamp();
+
+  await channel.send({ embeds: [embed] }).catch(console.error);
+});
+
+// تسجيل حذف الرسائل
+client.on("messageDelete", async message => {
+  if (!message.guild) return;
+
+  const embed = new EmbedBuilder()
+    .setColor(0xE74C3C)
+    .setTitle("🗑️ Message Deleted")
+    .setDescription(
+      `**العضو:** ${message.author || "غير معروف"}\n` +
+      `**القناة:** ${message.channel}\n` +
+      `**المحتوى:** ${message.content || "غير متوفر"}`
+    )
+    .setTimestamp();
+
+  await sendM7Log(message.guild, embed);
+});
+
+// تسجيل حظر الأعضاء
+client.on("guildBanAdd", async ban => {
+  const embed = new EmbedBuilder()
+    .setColor(0xFF0000)
+    .setTitle("🔨 Member Banned")
+    .setDescription(`تم حظر العضو: ${ban.user.tag}`)
+    .setTimestamp();
+
+  await sendM7Log(ban.guild, embed);
+});
+
+// تشغيل البوت
+client.login(TOKEN).catch(error => {
+  console.error("M7 Login Error:", error);
+});
