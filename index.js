@@ -773,13 +773,21 @@ async function monitorNuke(guild, action, description) {
         )
         .setTimestamp();
 
-      const channel = guild.systemChannel;
+      const logChannelId = process.env.LOG_CHANNEL_ID;
+const channel = logChannelId
+  ? await guild.channels.fetch(logChannelId).catch(() => null)
+  : null;
 
-      if (channel && channel.permissionsFor(client.user).has(
-        PermissionFlagsBits.SendMessages
-      )) {
-        await channel.send({ embeds: [alert] });
-      }
+if (
+  channel &&
+  channel.isTextBased() &&
+  channel.permissionsFor(client.user)?.has([
+    PermissionFlagsBits.SendMessages,
+    PermissionFlagsBits.EmbedLinks
+  ])
+) {
+  await channel.send({ embeds: [alert] });
+}
 
       console.warn(
         `[M7 Anti-Nuke] ${actor.tag} - ${description} - ${recent.length}`
