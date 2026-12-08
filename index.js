@@ -142,7 +142,7 @@ const commands = [
       option.setName("winners")
         .setDescription("Number of winners")
         .setRequired(true)
-        .setMinValue(1))
+        .setMinValue(1)),
   new SlashCommandBuilder()
     .setName("play")
     .setDescription("Play music")
