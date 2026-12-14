@@ -49,13 +49,6 @@ client.on('interactionCreate', async interaction => {
   if (!interaction.isChatInputCommand()) return;
   if (interaction.commandName !== 'broadcast') return;
 
-  if (interaction.user.id !== OWNER_ID) {
-    return interaction.reply({
-      content: 'ليس لديك صلاحية استخدام هذا الأمر.',
-      ephemeral: true
-    });
-  }
-
   const message = interaction.options.getString('message');
 
   await interaction.reply({
